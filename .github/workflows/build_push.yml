@@ -208,6 +208,12 @@ jobs:
           path: repo
           persist-credentials: true
 
+      - name: Install index runtime
+        run: |
+          python -m venv "$RUNNER_TEMP/index-env"
+          "$RUNNER_TEMP/index-env/bin/python" -m pip install 'protobuf>=7.35.1,<8'
+          "$RUNNER_TEMP/index-env/bin/python" -B main/.github/scripts/index_pb2.py
+
       - name: Publish and deploy repo
         env:
           DELETE: ${{ needs.prepare.outputs.delete }}
@@ -215,8 +221,7 @@ jobs:
           GH_TOKEN: ${{ secrets.BOT_PAT }}
         run: |
           cd repo
-          pip install protobuf
-          python -u ../main/.github/scripts/publish-repo.py "$DELETE" "$GITHUB_SHA" "$FULL_REBUILD"
+          "$RUNNER_TEMP/index-env/bin/python" -B -u ../main/.github/scripts/publish-repo.py "$DELETE" "$GITHUB_SHA" "$FULL_REBUILD"
           git config --global user.email "98207886+Xun2202@users.noreply.github.com"
           git config --global user.name "Xun2202 (CI)"
           git status

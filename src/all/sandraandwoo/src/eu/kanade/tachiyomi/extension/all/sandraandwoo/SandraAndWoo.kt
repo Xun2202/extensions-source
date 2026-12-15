@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.all.sandraandwoo
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.tryParseDate
 import org.jsoup.nodes.Element
@@ -19,12 +20,13 @@ import kotlin.math.floor
 
 @Source
 abstract class SandraAndWoo : KeiSource() {
+
     override val supportsLatest = false
 
     private val writer = "Oliver Knörzer"
     private val illustrator = "Powree"
     private val genres = "Comedy"
-    private val state = SManga.ON_HIATUS
+    private val state = SManga.Status.ON_HIATUS
     private val thumbnail = "https://www.sandraandwoo.com/images/fanart/fanart-contest-2014/pictures/zheng-qu-01-color-corrected.jpg"
 
     private val synopsis: String
@@ -45,19 +47,19 @@ abstract class SandraAndWoo : KeiSource() {
             artist = illustrator
             author = writer
             description = synopsis
-            genre = genres
+            genres = listOf(this@SandraAndWoo.genres)
             status = state
-            thumbnail_url = thumbnail
+            thumbnailUrl = thumbnail
             setUrlWithoutDomain(archive)
         }
 
-    override suspend fun getPopularManga(page: Int) = MangasPage(listOf(manga), false)
+    override suspend fun getPopularMangaList(page: Int) = MangasPage(listOf(manga), false)
 
-    override suspend fun getLatestUpdates(page: Int) = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int) = throw UnsupportedOperationException()
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList) = MangasPage(emptyList(), false)
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -97,15 +99,15 @@ abstract class SandraAndWoo : KeiSource() {
         val chapter = SChapter.create().apply {
             url = path
             name = title
-            chapter_number = chapterNumber
-            date_upload = date
+            this.chapterNumber = chapterNumber
+            dateUpload = date
         }
 
         return Pair(chapterNumber, chapter)
     }
 
     private suspend fun getChapterList(manga: SManga): List<SChapter> {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val elements = document.select("#column a").reversed()
 
         val initial = Pair(0f, SChapter.create())
@@ -116,7 +118,7 @@ abstract class SandraAndWoo : KeiSource() {
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val imgUrl = document.selectFirst("#comic img")?.absUrl("src") ?: ""
 
         return listOf(Page(0, imageUrl = imgUrl))

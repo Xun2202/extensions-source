@@ -7,9 +7,8 @@ plugins {
 keiyoushi {
     name = "Omoi"
     pkgName = "en.azuki"
-    versionCode = 1
+    versionCode = 3
     contentWarning = ContentWarning.MIXED
-    libVersion = "1.6"
 
     source {
         lang = "en"

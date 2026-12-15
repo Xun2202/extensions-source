@@ -1,7 +1,8 @@
 package eu.kanade.tachiyomi.extension.tr.hattoriscans
 
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.tryParse
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -24,7 +25,7 @@ class MangaListItemDto(
     fun toSManga(baseUrl: String) = SManga.create().apply {
         url = slug
         title = this@MangaListItemDto.title
-        thumbnail_url = baseUrl + coverImage
+        thumbnailUrl = baseUrl + coverImage
     }
 }
 
@@ -57,35 +58,34 @@ class MangaDetailsDto(
     private val type: String? = null,
     private val status: String? = null,
     private val genres: List<GenreDto> = emptyList(),
+    private val ratingAverage: Float? = null,
+    private val ratingCount: Int? = null,
 ) {
     fun toSManga(baseUrl: String) = SManga.create().apply {
         url = slug
         title = this@MangaDetailsDto.title
-        thumbnail_url = coverImage?.let { baseUrl + it }
+        thumbnailUrl = coverImage?.let { baseUrl + it }
         author = authors.joinToString { it.name }.ifBlank { this@MangaDetailsDto.author }
         artist = artists.joinToString { it.name }.ifBlank { this@MangaDetailsDto.artist }
-        genre = buildList {
+        genres = buildList {
             type?.let { add(it.replaceFirstChar(Char::uppercase)) }
-            genres.mapTo(this) { it.name }
-        }.joinToString().ifBlank { null }
-        description = buildString {
-            this@MangaDetailsDto.description?.let { append(it.trim()) }
-            if (alternativeTitles.isNotEmpty()) {
-                if (isNotEmpty()) append("\n\n")
-                append("Alternatif isimler: ")
-                append(alternativeTitles.joinToString())
-            }
-        }.ifBlank { null }
+            this@MangaDetailsDto.genres.mapTo(this) { it.name }
+        }
+        description = MarkdownDescription.Builder()
+            .rating(ratingAverage?.takeIf { ratingCount != 0 }, max = 5, votes = ratingCount)
+            .description(this@MangaDetailsDto.description)
+            .altTitles(alternativeTitles, label = "Alternatif isimler")
+            .build()
         status = this@MangaDetailsDto.status.toStatus()
     }
 }
 
 fun String?.toStatus() = when (this) {
-    "ongoing", "current" -> SManga.ONGOING
-    "completed" -> SManga.COMPLETED
-    "hiatus" -> SManga.ON_HIATUS
-    "cancelled" -> SManga.CANCELLED
-    else -> SManga.UNKNOWN
+    "ongoing", "current" -> SManga.Status.ONGOING
+    "completed" -> SManga.Status.COMPLETED
+    "hiatus" -> SManga.Status.ON_HIATUS
+    "cancelled" -> SManga.Status.CANCELLED
+    else -> SManga.Status.UNKNOWN
 }
 
 @Serializable
@@ -105,12 +105,12 @@ class ChapterDto(
         url = slug
         memo = buildJsonObject { put("manga", mangaSlug) }
         name = if (subtitle.isNullOrBlank()) title else "$title - $subtitle"
-        chapter_number = chapterNumber
-        date_upload = Instant.tryParse(releaseDate)
+        chapterNumber = this@ChapterDto.chapterNumber
+        dateUpload = Instant.tryParse(releaseDate)
     }
 }
 
 @Serializable
 class ChapterPagesDto(
-    val pages: List<String>,
+    val chapterImages: List<String>,
 )

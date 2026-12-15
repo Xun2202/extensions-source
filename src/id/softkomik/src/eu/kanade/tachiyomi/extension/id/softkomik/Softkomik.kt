@@ -1,17 +1,20 @@
 package eu.kanade.tachiyomi.extension.id.softkomik
 
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.DEFAULT_CACHE_CONTROL
+import keiyoushi.network.Fetch
+import keiyoushi.network.fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.WebViewTimeoutException
+import keiyoushi.utils.asJsoup
 import keiyoushi.utils.cryptoJsDecrypt
 import keiyoushi.utils.extractNextJs
 import keiyoushi.utils.parseAs
@@ -47,22 +50,26 @@ abstract class Softkomik : KeiSource() {
         .addInterceptor(::apiAuthInterceptor)
 
     // ======================== Popular ========================
-    override suspend fun getPopularManga(page: Int): MangasPage = getLibraryPage(libraryUrlBuilder(page).addQueryParameter("sortBy", "popular").build())
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getLibraryPage(libraryUrlBuilder(page).addQueryParameter("sortBy", "popular").build())
 
     // ======================== Latest ========================
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getLibraryPage(libraryUrlBuilder(page).addQueryParameter("sortBy", "newKomik").build())
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getLibraryPage(libraryUrlBuilder(page).addQueryParameter("sortBy", "newKomik").build())
 
     // ======================== Search ========================
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         if (query.isNotEmpty()) {
-            val url = "$apiUrl/komik".toHttpUrl().newBuilder()
-                .addQueryParameter("name", query)
-                .addQueryParameter("search", "true")
-                .addQueryParameter("limit", "20")
-                .addQueryParameter("page", page.toString())
+            // The site's search returns at most 30 titles, with no cover and no paging.
+            val searchUrl = "$baseUrl/api/content/search".toHttpUrl().newBuilder()
+                .addQueryParameter("name", query.trim().take(100))
                 .build()
 
-            return client.get(url).parseAs<LibDataDto>().toMangasPage()
+            val mangas = client.get(searchUrl, Fetch.XHR).parseAs<SearchDto>().data.map { manga ->
+                SManga.create().apply {
+                    url = manga.titleSlug
+                    title = manga.title
+                }
+            }
+            return MangasPage(mangas, false)
         }
 
         val url = libraryUrlBuilder(page)
@@ -90,7 +97,7 @@ abstract class Softkomik : KeiSource() {
         .addQueryParameter("page", page.toString())
 
     private suspend fun getLibraryPage(url: HttpUrl): MangasPage {
-        val libData = client.get(url, rscHeaders).extractNextJs<LibDataDto>()
+        val libData = client.get(url, rscHeaders, Fetch.XHR).extractNextJs<LibDataDto>()
             ?: throw Exception("Could not find library data")
 
         return libData.toMangasPage()
@@ -101,7 +108,7 @@ abstract class Softkomik : KeiSource() {
             SManga.create().apply {
                 url = manga.titleSlug
                 title = manga.title
-                thumbnail_url = "$coverUrl/${manga.gambar.removePrefix("/")}"
+                thumbnailUrl = "$coverUrl/${manga.gambar.removePrefix("/")}"
             }
         }
         return MangasPage(mangas, page < maxPage)
@@ -109,15 +116,16 @@ abstract class Softkomik : KeiSource() {
 
     // ======================== Details ========================
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
-        val slug = url.pathSegments.firstOrNull()?.takeIf { it.isNotBlank() } ?: return null
+        val slug = url.pathSegments.first().takeIf { it.isNotBlank() && it !in sitePages } ?: return null
 
-        return getMangaDetails(slug)
+        return getMangaDetails(slug).apply { initialized = true }
     }
 
-    // Detail and chapter pages carry their data CryptoJS-encrypted in `pageProps._stk`.
+    // softkomik.app CryptoJS-encrypts the detail and chapter page data in `pageProps._stk`, v2.softkomik.online sends it as is.
     private suspend inline fun <reified T> getPageProps(url: String): T {
-        val stk = client.get(url).extractNextJs<EncryptedPropsDto>()?.stk
-            ?: throw Exception("Could not find page data")
+        val document = client.get(url, Fetch.XHR).asJsoup()
+        val stk = document.extractNextJs<EncryptedPropsDto>()?.stk
+            ?: return document.extractNextJs<T>() ?: throw Exception("Could not find page data")
         return stk.cryptoJsDecrypt(pagePropsKey).parseAs()
     }
 
@@ -129,20 +137,20 @@ abstract class Softkomik : KeiSource() {
             title = manga.title
             author = manga.author
             description = manga.sinopsis
-            genre = manga.genre?.joinToString()
+            genres = manga.genre.orEmpty()
             status = when (manga.status?.lowercase()) {
-                "ongoing" -> SManga.ONGOING
-                "tamat" -> SManga.COMPLETED
-                else -> SManga.UNKNOWN
+                "ongoing" -> SManga.Status.ONGOING
+                "tamat" -> SManga.Status.COMPLETED
+                else -> SManga.Status.UNKNOWN
             }
-            thumbnail_url = "$coverUrl/${manga.gambar.removePrefix("/")}"
+            thumbnailUrl = "$coverUrl/${manga.gambar.removePrefix("/")}"
         }
     }
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/${manga.url}"
 
     // ======================== Chapters ========================
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -157,10 +165,10 @@ abstract class Softkomik : KeiSource() {
     private suspend fun getChapterList(manga: SManga): List<SChapter> {
         // isRequiredLogin manga with genre ecchi or mature
         val isRequiredLogin = requiredLoginGenres.any { keyword ->
-            manga.genre.orEmpty().contains(keyword, ignoreCase = true)
+            manga.genres.any { it.contains(keyword, ignoreCase = true) }
         }
         val slug = manga.url
-        val dto = client.get("$apiUrl/komik/$slug/chapter?limit=9999999").parseAs<ChapterListDto>()
+        val dto = client.get("$apiUrl/komik/$slug/chapter?limit=9999999", Fetch.XHR).parseAs<ChapterListDto>()
 
         return dto.chapter.map { chapter ->
             val chapterNumStr = chapter.chapter
@@ -173,9 +181,9 @@ abstract class Softkomik : KeiSource() {
             SChapter.create().apply {
                 url = chapterUrl
                 name = "Chapter $displayNum"
-                chapter_number = chapterNum
+                chapterNumber = chapterNum
             }
-        }.sortedByDescending { it.chapter_number }
+        }.sortedByDescending { it.chapterNumber }
     }
 
     private fun formatChapterDisplay(chapterStr: String): String {
@@ -218,7 +226,7 @@ abstract class Softkomik : KeiSource() {
                 headers
             }
 
-            client.get(urlApi, authHeaders).parseAs<ChapterPageImagesDto>().imageSrc
+            client.get(urlApi, authHeaders, Fetch.XHR).parseAs<ChapterPageImagesDto>().imageSrc
         }
 
         // for manga/manhwa that requires login, the API still returns 200 but with empty image list.
@@ -235,13 +243,6 @@ abstract class Softkomik : KeiSource() {
         return imageSrc.mapIndexed { i, img ->
             Page(i, imageUrl = "$imageBaseUrl/${img.removePrefix("/")}?id=$imageIdParam")
         }
-    }
-
-    override fun imageRequest(page: Page): Request {
-        val newHeaders = headersBuilder()
-            .set("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
-            .build()
-        return GET(page.imageUrl!!, newHeaders)
     }
 
     // ============================= Utilities ==============================
@@ -407,12 +408,32 @@ abstract class Softkomik : KeiSource() {
                 .any { it.name == "zEm9be" || it.name == "AhyyL" }
 
             if (!hasCookies) {
-                client.newCall(GET(baseUrl)).execute().close()
-                client.newCall(GET("$baseUrl/api/me", apiHeaders)).execute().close()
+                client.newCall(
+                    Request.Builder()
+                        .url(baseUrl)
+                        .cacheControl(DEFAULT_CACHE_CONTROL)
+                        .fetch(Fetch.DOCUMENT)
+                        .build(),
+                ).execute().close()
+                client.newCall(
+                    Request.Builder()
+                        .url("$baseUrl/api/me")
+                        .headers(apiHeaders)
+                        .cacheControl(DEFAULT_CACHE_CONTROL)
+                        .fetch(Fetch.XHR)
+                        .build(),
+                ).execute().close()
             }
 
             val response = runCatching {
-                client.newCall(GET(route.sessionApiUrl, apiHeaders)).execute()
+                client.newCall(
+                    Request.Builder()
+                        .url(route.sessionApiUrl)
+                        .headers(apiHeaders)
+                        .cacheControl(DEFAULT_CACHE_CONTROL)
+                        .fetch(Fetch.XHR)
+                        .build(),
+                ).execute()
             }.getOrNull()
 
             if (response?.isSuccessful == true) {
@@ -424,7 +445,7 @@ abstract class Softkomik : KeiSource() {
 
             // Softkomik frequently renames their session API endpoint. When the direct
             // call fails (commonly with HTTP 404), fall back to capturing the session
-            // headers that the site's own JavaScript sends from a live WebView — that
+            // headers that the site's own JavaScript sends from a live WebView: that
             // path survives URL changes without an extension update.
             return getSessionViaWebView(route, call)
         }
@@ -456,7 +477,7 @@ abstract class Softkomik : KeiSource() {
                     blockImages = true
 
                     interceptRequest { request ->
-                        // Intercept the chapter list API call — it always carries X-Token & X-Sign
+                        // Intercept the chapter list API call: it always carries X-Token & X-Sign
                         if (request.url.toString().contains(apiUrl)) {
                             val token = request.requestHeaders["X-Token"]
                             val sign = request.requestHeaders["X-Sign"]
@@ -520,7 +541,10 @@ abstract class Softkomik : KeiSource() {
     private val requiredLoginGenres = listOf("ecchi", "mature")
     private val sessionKeyChapterList = "chapter-list"
     private val sessionKeyChapterImage = "chapter-image"
-    private val apiUrl = "https://api.softkomik.org"
+    private val apiUrl = "https://v2.softkomik.org"
+
+    // The site's own pages; any other first path segment is a series slug.
+    private val sitePages = setOf("akun", "img", "komik", "u")
 
     // NEXT_PUBLIC_ENCRYPTION_KEY from the site's JS bundle.
     private val pagePropsKey = "nYTInq9MwR4pWa8yeXtu/2iO3t9nGP65WHpWEvqpEdU="

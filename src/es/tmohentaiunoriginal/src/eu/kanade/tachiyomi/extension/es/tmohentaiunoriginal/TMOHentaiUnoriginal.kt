@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.es.tmohentaiunoriginal
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.textOrNull
 import kotlinx.serialization.json.JsonElement
@@ -27,15 +28,15 @@ abstract class TMOHentaiUnoriginal : KeiSource() {
         rateLimit(1) { it.host == baseUrl.toHttpUrl().host }
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = parseMangaList(client.get(libraryUrl(page, order = "likes_count")))
+    override suspend fun getPopularMangaList(page: Int): MangasPage = parseMangaList(client.get(libraryUrl(page, order = "likes_count"), Fetch.DOCUMENT))
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = parseMangaList(client.get(libraryUrl(page, order = "creation")))
+    override suspend fun getLatestMangaList(page: Int): MangasPage = parseMangaList(client.get(libraryUrl(page, order = "creation"), Fetch.DOCUMENT))
 
     override suspend fun getSearchMangaList(
         page: Int,
         query: String,
         filters: FilterList,
-    ): MangasPage = parseMangaList(client.get(libraryUrl(page, search = query.trim())))
+    ): MangasPage = parseMangaList(client.get(libraryUrl(page, search = query.trim()), Fetch.DOCUMENT))
 
     private fun libraryUrl(
         page: Int,
@@ -70,7 +71,7 @@ abstract class TMOHentaiUnoriginal : KeiSource() {
         return SManga.create().apply {
             setUrlWithoutDomain(element.attr("abs:href"))
             this.title = title
-            thumbnail_url = element.selectFirst("img.manga-card__cover")?.attr("abs:src")
+            thumbnailUrl = element.selectFirst("img.manga-card__cover")?.attr("abs:src")
         }
     }
 
@@ -80,19 +81,19 @@ abstract class TMOHentaiUnoriginal : KeiSource() {
             return null
         }
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         return parseMangaDetails(document).apply {
             setUrlWithoutDomain(url.toString())
         }
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(baseUrl + manga.url).asJsoup()
+        val document = client.get(baseUrl + manga.url, Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(
             manga = parseMangaDetails(document),
             chapters = chaptersFromDocument(document),
@@ -101,7 +102,7 @@ abstract class TMOHentaiUnoriginal : KeiSource() {
 
     private fun parseMangaDetails(document: Document): SManga = SManga.create().apply {
         title = document.selectFirst("h1#md-title")!!.text()
-        thumbnail_url =
+        thumbnailUrl =
             document
                 .selectFirst("img#md-cover")
                 ?.attr("abs:src")
@@ -111,17 +112,16 @@ abstract class TMOHentaiUnoriginal : KeiSource() {
                 ?.text()
                 ?.trim()
                 ?.ifBlank { null }
-        genre =
+        genres =
             document
                 .select("#md-tags-list span.label-info")
-                .joinToString { it.text().trim() }
-                .ifBlank { null }
+                .map { it.text() }
         author = document.select(".md-badge--author").joinToString { it.text().trim() }.ifBlank { null }
         artist = author
         status = when {
-            document.selectFirst(".md-cover-card__status")?.text()?.contains("complete", true) == true -> SManga.COMPLETED
-            document.selectFirst(".md-cover-card__status")?.text()?.contains("ongoing", true) == true -> SManga.ONGOING
-            else -> SManga.UNKNOWN
+            document.selectFirst(".md-cover-card__status")?.text()?.contains("complete", true) == true -> SManga.Status.COMPLETED
+            document.selectFirst(".md-cover-card__status")?.text()?.contains("ongoing", true) == true -> SManga.Status.ONGOING
+            else -> SManga.Status.UNKNOWN
         }
         initialized = true
     }
@@ -136,7 +136,7 @@ abstract class TMOHentaiUnoriginal : KeiSource() {
         }.distinctBy { it.url }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(baseUrl + chapter.url.substringBefore('#')).asJsoup()
+        val document = client.get(baseUrl + chapter.url.substringBefore('#'), Fetch.DOCUMENT).asJsoup()
 
         val pages = document
             .select("#reader-wrap .reader-img-wrap img")

@@ -1,16 +1,18 @@
 package eu.kanade.tachiyomi.extension.all.yabai
 
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.DEFAULT_CACHE_CONTROL
+import keiyoushi.network.Fetch
+import keiyoushi.network.fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonRequestBody
@@ -24,10 +26,14 @@ import java.net.URLDecoder
 
 @Source
 abstract class Yabai : KeiSource() {
-
     override val supportsLatest = false
 
-    override fun OkHttpClient.Builder.configureClient() = addInterceptor(::tokenInterceptor)
+    private val ddosGuardIntercept = DDosGuardInterceptor(network.client)
+
+    override fun OkHttpClient.Builder.configureClient() = apply {
+        addInterceptor(ddosGuardIntercept)
+        addInterceptor(::tokenInterceptor)
+    }
 
     private val inertiaHeaders get() = headers.newBuilder()
         .add("Inertia-Req", "true")
@@ -87,7 +93,12 @@ abstract class Yabai : KeiSource() {
     private fun updateTokens() {
         // We do a normal GET to baseUrl (without X-Requested-With) so that client
         // can successfully handle the DDOS-Guard challenge via WebView if needed.
-        val request = GET(baseUrl, headers)
+        val request = Request.Builder()
+            .url(baseUrl)
+            .headers(headers)
+            .cacheControl(DEFAULT_CACHE_CONTROL)
+            .fetch(Fetch.DOCUMENT)
+            .build()
         val response = client.newCall(request).execute()
         val requestUrl = response.request.url
 
@@ -132,7 +143,7 @@ abstract class Yabai : KeiSource() {
         return fetchGalleries(page, catVal, lngVal, query, searchCursors)
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = fetchGalleries(page, "", "", "", popularCursors)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = fetchGalleries(page, "", "", "", popularCursors)
 
     private suspend fun fetchGalleries(
         page: Int,
@@ -153,7 +164,7 @@ abstract class Yabai : KeiSource() {
             cursor = if (page == 1) null else cursors[page],
         )
 
-        val data = client.post("$baseUrl/g", inertiaHeaders, queryBody.toJsonRequestBody())
+        val data = client.post("$baseUrl/g", inertiaHeaders, Fetch.XHR, queryBody.toJsonRequestBody())
             .parseAs<DataResponse<IndexProps>>()
 
         val galleries = data.props.postList.data.map { it.toSManga() }
@@ -166,19 +177,19 @@ abstract class Yabai : KeiSource() {
         return MangasPage(galleries, nextCursor != null)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val gallery = client.get("$baseUrl${manga.url}", inertiaHeaders)
+        val gallery = client.get("$baseUrl${manga.url}", inertiaHeaders, Fetch.XHR)
             .parseAs<DataResponse<DetailProps>>().props.post.data
         return SMangaUpdate(gallery.toSManga(), listOf(gallery.toSChapter()))
     }
 
-    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get("$baseUrl${chapter.url}/read", inertiaHeaders)
+    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get("$baseUrl${chapter.url}/read", inertiaHeaders, Fetch.XHR)
         .parseAs<DataResponse<ReaderProps>>().props.pages.data.list.toPages()
 }

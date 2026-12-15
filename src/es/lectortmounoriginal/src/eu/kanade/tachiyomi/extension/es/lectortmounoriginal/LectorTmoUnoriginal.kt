@@ -2,16 +2,17 @@ package eu.kanade.tachiyomi.extension.es.lectortmounoriginal
 
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.firstInstanceOrNull
@@ -40,9 +41,9 @@ abstract class LectorTmoUnoriginal : KeiSource() {
 
     override val supportsFilterFetching = true
 
-    override suspend fun getPopularManga(page: Int) = getMangaList(page) { add("orderby", "views") }
+    override suspend fun getPopularMangaList(page: Int) = getMangaList(page) { add("orderby", "views") }
 
-    override suspend fun getLatestUpdates(page: Int) = getMangaList(page) { add("orderby", "date") }
+    override suspend fun getLatestMangaList(page: Int) = getMangaList(page) { add("orderby", "date") }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList) = getMangaList(page) {
         add("search", query.trim())
@@ -68,7 +69,7 @@ abstract class LectorTmoUnoriginal : KeiSource() {
             SManga.create().apply {
                 url = card.absUrl("href").toHttpUrl().pathSegments[1]
                 title = card.selectFirst("h3.manga-title")!!.text()
-                thumbnail_url = card.selectFirst(".manga-cover-wrap img")?.absUrl("src")
+                thumbnailUrl = card.selectFirst(".manga-cover-wrap img")?.absUrl("src")
             }
         }
         return MangasPage(mangas, document.selectFirst("#manga-pagination a.next") != null)
@@ -76,6 +77,7 @@ abstract class LectorTmoUnoriginal : KeiSource() {
 
     private suspend fun postArchiveFilter(nonce: String, page: Int, params: FormBody.Builder.() -> Unit) = client.post(
         "$baseUrl/wp-admin/admin-ajax.php",
+        fetch = Fetch.XHR,
         body = FormBody.Builder()
             .add("action", "mn_archive_filter")
             .add("nonce", nonce)
@@ -89,27 +91,27 @@ abstract class LectorTmoUnoriginal : KeiSource() {
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host != baseUrl.toHttpUrl().host || url.pathSegments.first() != "manga") return null
         val slug = url.pathSegments.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: return null
-        return client.get("$baseUrl/manga/$slug/").asJsoup().toSManga().apply {
+        return client.get("$baseUrl/manga/$slug/", Fetch.DOCUMENT).asJsoup().toSManga().apply {
             this.url = slug
             initialized = true
         }
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val scanlator = document.selectFirst("a[href^=/grupo/] p.font-bold")?.textOrNull()
 
         val chapterList = document.select("#mn-chapters-list a.chapter-card").map { row ->
             SChapter.create().apply {
                 url = row.absUrl("href").toHttpUrl().pathSegments[1]
                 name = row.selectFirst("span.font-bold")!!.text()
-                date_upload = dateFormat.tryParseDate(row.selectFirst("> div:last-child > span")?.text())
-                this.scanlator = scanlator
+                dateUpload = dateFormat.tryParseDate(row.selectFirst("> div:last-child > span")?.text())
+                this.scanlators = listOfNotNull(scanlator)
             }
         }
 
@@ -121,14 +123,14 @@ abstract class LectorTmoUnoriginal : KeiSource() {
 
     private fun Document.toSManga() = SManga.create().apply {
         title = selectFirst("main h1")!!.text()
-        thumbnail_url = selectFirst("main section img")?.absUrl("src")
+        thumbnailUrl = selectFirst("main section img")?.absUrl("src")
 
         val badges = select("main div:has(> h1) > div:first-child > span").map { it.text() }
-        status = badges.firstNotNullOfOrNull { statuses[it.lowercase(Locale.ROOT)] } ?: SManga.UNKNOWN
-        genre = (
+        status = badges.firstNotNullOfOrNull { statuses[it.lowercase(Locale.ROOT)] } ?: SManga.Status.UNKNOWN
+        genres = (
             badges.filter { it.lowercase(Locale.ROOT) !in statuses } +
                 select("main div:has(> h1) ~ div a[href*=/manga-genre/]").map { it.text() }
-            ).joinToString()
+            )
 
         val synopsis = selectFirst("main h2:contains(Sinopsis) + div")
         description = buildString {
@@ -146,13 +148,13 @@ abstract class LectorTmoUnoriginal : KeiSource() {
 
     override fun getChapterUrl(chapter: SChapter) = "$baseUrl/manga-chapter/${chapter.url}/"
 
-    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter)).asJsoup()
+    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         .select("main#reader-strip img")
         .mapIndexed { index, img ->
             Page(index, imageUrl = img.absUrl("data-src").ifEmpty { img.absUrl("src") })
         }
 
-    override suspend fun fetchFilterData(): JsonElement = client.get("$baseUrl/manga/").asJsoup()
+    override suspend fun fetchFilterData(): JsonElement = client.get("$baseUrl/manga/", Fetch.DOCUMENT).asJsoup()
         .select("#filter-genre option[value~=.]")
         .map { FilterOption(it.text(), URLDecoder.decode(it.attr("value"), "UTF-8")) }
         .toJsonElement()
@@ -173,7 +175,7 @@ abstract class LectorTmoUnoriginal : KeiSource() {
 
     private suspend fun archiveNonce(failed: String? = null): String = nonceMutex.withLock {
         cachedNonce?.takeIf { it != failed }?.let { return it }
-        val script = client.get("$baseUrl/manga/", cacheControl = CacheControl.FORCE_NETWORK).asJsoup()
+        val script = client.get("$baseUrl/manga/", Fetch.DOCUMENT, cacheControl = CacheControl.FORCE_NETWORK).asJsoup()
             .selectFirst("script:containsData(MnArchive)")!!.data()
         nonceRegex.find(script)!!.groupValues[1].also { cachedNonce = it }
     }
@@ -184,11 +186,11 @@ abstract class LectorTmoUnoriginal : KeiSource() {
 
         // Status badges, kept out of genre
         private val statuses = mapOf(
-            "en emisión" to SManga.ONGOING,
-            "finalizado" to SManga.COMPLETED,
-            "en pausa" to SManga.ON_HIATUS,
-            "descontinuado" to SManga.CANCELLED,
-            "no publicado" to SManga.UNKNOWN,
+            "en emisión" to SManga.Status.ONGOING,
+            "finalizado" to SManga.Status.COMPLETED,
+            "en pausa" to SManga.Status.ON_HIATUS,
+            "descontinuado" to SManga.Status.CANCELLED,
+            "no publicado" to SManga.Status.UNKNOWN,
         )
     }
 }

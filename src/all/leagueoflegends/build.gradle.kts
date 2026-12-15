@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "League of Legends"
-    versionCode = 0
+    versionCode = 1
     contentWarning = ContentWarning.SAFE
-    libVersion = "1.6"
 
     val locales = mapOf(
         "en" to "en_us", "de" to "de_de", "es" to "es_es", "fr" to "fr_fr",

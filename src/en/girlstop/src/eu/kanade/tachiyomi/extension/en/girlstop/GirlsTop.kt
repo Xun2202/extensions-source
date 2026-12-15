@@ -2,15 +2,16 @@ package eu.kanade.tachiyomi.extension.en.girlstop
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.tryParseDate
@@ -24,7 +25,6 @@ import java.util.Locale
 
 @Source
 abstract class GirlsTop : KeiSource() {
-
     private val dateFormat = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)
 
     // Enforce a desktop User-Agent to prevent redirects to the mobile site (me.girlstop.info)
@@ -32,24 +32,24 @@ abstract class GirlsTop : KeiSource() {
 
     // ============================== Popular ==============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = if (page == 1) {
             "$baseUrl/filter.php?srt=viw"
         } else {
             "$baseUrl/filter.php?srt=viw&page=${page - 1}"
         }
-        return extractMangasFromDocument(client.get(url).asJsoup())
+        return extractMangasFromDocument(client.get(url, Fetch.DOCUMENT).asJsoup())
     }
 
     // ============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = if (page == 1) {
             "$baseUrl/index.php"
         } else {
             "$baseUrl/index.php?page=${page - 1}"
         }
-        return extractMangasFromDocument(client.get(url).asJsoup())
+        return extractMangasFromDocument(client.get(url, Fetch.DOCUMENT).asJsoup())
     }
 
     // ============================== Search ===============================
@@ -59,7 +59,7 @@ abstract class GirlsTop : KeiSource() {
             val formBody = FormBody.Builder()
                 .add("text", query)
                 .build()
-            return extractMangasFromDocument(client.post("$baseUrl/models.php", formBody).asJsoup())
+            return extractMangasFromDocument(client.post("$baseUrl/models.php", Fetch.DOCUMENT, formBody).asJsoup())
         }
 
         val sortPath = filters.firstInstanceOrNull<Filters>()?.toUriPart() ?: "filter.php?srt=viw"
@@ -68,28 +68,28 @@ abstract class GirlsTop : KeiSource() {
         } else {
             "$baseUrl/$sortPath&page=${page - 1}"
         }
-        return extractMangasFromDocument(client.get(url).asJsoup())
+        return extractMangasFromDocument(client.get(url, Fetch.DOCUMENT).asJsoup())
     }
 
     // ============================== Details ==============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
         if (manga.url.contains("psto.php")) {
-            val details = if (fetchDetails) mangaDetailsParse(client.get(getMangaUrl(manga))) else manga
+            val details = if (fetchDetails) mangaDetailsParse(client.get(getMangaUrl(manga), Fetch.DOCUMENT)) else manga
             val gallery = SChapter.create().apply {
                 url = manga.url
                 name = "Gallery"
-                chapter_number = 1f
+                chapterNumber = 1f
             }
             return SMangaUpdate(details, listOf(gallery))
         }
 
-        val response = client.get(getMangaUrl(manga))
+        val response = client.get(getMangaUrl(manga), Fetch.DOCUMENT)
         val isModel = response.request.url.toString().contains("models.php")
         val document = response.asJsoup()
         val details = mangaDetailsParse(document, isModel)
@@ -107,19 +107,19 @@ abstract class GirlsTop : KeiSource() {
         if (isModel) {
             title = document.selectFirst("h1.index")?.text()?.replace(TITLE_SUFFIX_REGEX, "")?.trim()!!
             description = document.selectFirst("#modeldesc")?.text()
-            thumbnail_url = document.selectFirst(".model-cover img")?.absUrl("src")
-            status = SManga.ONGOING
+            thumbnailUrl = document.selectFirst(".model-cover img")?.absUrl("src")
+            status = SManga.Status.ONGOING
         } else {
             title = document.selectFirst("h1")?.text()!!
             author = document.selectFirst(".ps-desc a[href*='user.php']")?.text()
-            genre = document.select(".ps-tags a").joinToString(", ") { it.text() }
+            genres = document.select(".ps-tags a").map { it.text() }
             description = buildString {
                 document.select(".ps-desc").not(".ps-tags").forEach {
                     append(it.text()).append("\n")
                 }
             }.trim()
-            thumbnail_url = document.selectFirst(".tiles-wrap img")?.absUrl("src")
-            status = SManga.COMPLETED
+            thumbnailUrl = document.selectFirst(".tiles-wrap img")?.absUrl("src")
+            status = SManga.Status.COMPLETED
         }
     }
 
@@ -140,12 +140,12 @@ abstract class GirlsTop : KeiSource() {
                         it.selectFirst("td")?.text()?.contains("Approved") == true
                     }
                     val dateStr = dateRow?.select("td")?.last()?.text()
-                    date_upload = parseDate(dateStr)
+                    dateUpload = parseDate(dateStr)
                 }
             }
 
             val nextUrl = document.selectFirst("li.next a")?.attr("href") ?: break
-            document = client.get("$baseUrl/$nextUrl").asJsoup()
+            document = client.get("$baseUrl/$nextUrl", Fetch.DOCUMENT).asJsoup()
         }
 
         return chapters
@@ -154,7 +154,7 @@ abstract class GirlsTop : KeiSource() {
     // =============================== Pages ===============================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         return document.select("a.fullimg").mapIndexed { index, a ->
             Page(index, imageUrl = a.absUrl("href"))
         }
@@ -176,7 +176,7 @@ abstract class GirlsTop : KeiSource() {
                 val a = element.selectFirst(".post_title a")!!
                 title = a.text()
                 setUrlWithoutDomain(a.absUrl("href"))
-                thumbnail_url = element.selectFirst("picture img")?.absUrl("src")
+                thumbnailUrl = element.selectFirst("picture img")?.absUrl("src")
             }
         }
         val hasNextPage = document.selectFirst("li.next a") != null

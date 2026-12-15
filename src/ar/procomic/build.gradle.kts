@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "ProComic"
-    versionCode = 1
+    versionCode = 13
     contentWarning = ContentWarning.MIXED
-    libVersion = "1.6"
 
     source {
         baseUrl = "https://procomic.pro"
@@ -24,5 +23,6 @@ keiyoushi {
 }
 
 dependencies {
+    implementation(project(":lib:cronet"))
     implementation(project(":lib:imagedecoder"))
 }

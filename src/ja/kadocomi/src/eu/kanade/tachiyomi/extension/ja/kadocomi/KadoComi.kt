@@ -5,15 +5,16 @@ import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.XorInterceptor
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.decodeHex
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.getPreferencesLazy
@@ -34,24 +35,24 @@ abstract class KadoComi :
 
     override fun OkHttpClient.Builder.configureClient() = addInterceptor(XorInterceptor { it.url.fragment?.decodeHex() })
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val offset = (page - 1) * pageLimit
         val url = "$apiUrl/ranking".toHttpUrl().newBuilder()
             .addQueryParameter("limit", pageLimit.toString())
             .addQueryParameter("offset", offset.toString())
             .build()
 
-        return client.get(url).toMangasPage(offset)
+        return client.get(url, Fetch.DOCUMENT).toMangasPage(offset)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val offset = (page - 1) * pageLimit
         val url = "$apiUrl/series/new".toHttpUrl().newBuilder()
             .addQueryParameter("limit", pageLimit.toString())
             .addQueryParameter("offset", offset.toString())
             .build()
 
-        return client.get(url).toMangasPage(offset)
+        return client.get(url, Fetch.DOCUMENT).toMangasPage(offset)
     }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -64,7 +65,7 @@ abstract class KadoComi :
             .addQueryParameter("sortBy", sort)
             .build()
 
-        return client.get(url).toMangasPage(offset)
+        return client.get(url, Fetch.DOCUMENT).toMangasPage(offset)
     }
 
     private fun Response.toMangasPage(offset: Int): MangasPage {
@@ -78,7 +79,7 @@ abstract class KadoComi :
         SortFilter(),
     )
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -89,7 +90,7 @@ abstract class KadoComi :
             .addQueryParameter("workCode", manga.url.substringAfterLast("/"))
             .build()
 
-        val result = client.get(url).parseAs<DetailsResponse>()
+        val result = client.get(url, Fetch.XHR).parseAs<DetailsResponse>()
         return SMangaUpdate(
             result.work.toSManga(),
             result.latestEpisodes.result
@@ -104,7 +105,7 @@ abstract class KadoComi :
             .addQueryParameter("imageSizeType", IMAGE_SIZE)
             .build()
 
-        val manuscript = client.get(url).parseAs<ViewerResponse>().manuscripts
+        val manuscript = client.get(url, Fetch.XHR).parseAs<ViewerResponse>().manuscripts
         if (manuscript.isEmpty()) throw Exception("このチャプターは非公開です\nChapter is not available!")
         return manuscript.mapIndexed { index, pages ->
             Page(index, imageUrl = "${pages.drmImageUrl}#${pages.drmHash}")

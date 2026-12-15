@@ -6,14 +6,15 @@ import android.util.Base64
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
@@ -32,15 +33,16 @@ abstract class MangaOni :
 
     private val dateFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.US)
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val document = client.get(
             "$baseUrl/directorio?genero=false&estado=false&filtro=visitas&tipo=false&adulto=${if (hideNSFWContent()) "0" else "false"}&orden=desc&p=$page",
+            Fetch.DOCUMENT,
         ).asJsoup()
 
         val mangas = document.select("#article-div a").map { element ->
             SManga.create().apply {
                 setUrlWithoutDomain(element.attr("abs:href"))
-                thumbnail_url = element.select("img").attr("abs:data-src")
+                thumbnailUrl = element.select("img").attr("abs:data-src")
                 title = element.select("div:eq(1)").text()
             }
         }
@@ -50,12 +52,12 @@ abstract class MangaOni :
         return MangasPage(mangas, hasNextPage)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val document = client.get("$baseUrl/recientes?p=$page").asJsoup()
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        val document = client.get("$baseUrl/recientes?p=$page", Fetch.DOCUMENT).asJsoup()
 
         val mangas = document.select("div._1bJU3").map { element ->
             SManga.create().apply {
-                thumbnail_url = element.select("img").attr("abs:data-src")
+                thumbnailUrl = element.select("img").attr("abs:data-src")
                 element.selectFirst("a[data-test=latest-update-name]")?.also {
                     title = it.text()
                     setUrlWithoutDomain(it.attr("abs:href"))
@@ -88,20 +90,20 @@ abstract class MangaOni :
         }
         uri.appendQueryParameter("p", page.toString())
 
-        val document = client.get(uri.toString()).asJsoup()
+        val document = client.get(uri.toString(), Fetch.DOCUMENT).asJsoup()
 
         val mangas = if (document.location().startsWith("$baseUrl/directorio")) {
             document.select("#article-div a").map { element ->
                 SManga.create().apply {
                     setUrlWithoutDomain(element.attr("abs:href"))
-                    thumbnail_url = element.select("img").attr("abs:data-src")
+                    thumbnailUrl = element.select("img").attr("abs:data-src")
                     title = element.select("div:eq(1)").text()
                 }
             }
         } else {
             document.select("#article-div > div").map { element ->
                 SManga.create().apply {
-                    thumbnail_url = element.select("img").attr("abs:src")
+                    thumbnailUrl = element.select("img").attr("abs:src")
                     title = element.select("a").firstOrNull { it.text().isNotBlank() }?.text()
                         ?: throw Exception("Title not found")
                     element.selectFirst("a")?.also {
@@ -116,17 +118,17 @@ abstract class MangaOni :
         return MangasPage(mangas, hasNextPage)
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         val details = manga.apply {
             title = document.selectFirst("h1")?.text() ?: throw Exception("Title not found")
-            thumbnail_url = document.select("img[src*=cover]").attr("abs:src")
+            thumbnailUrl = document.select("img[src*=cover]").attr("abs:src")
             description = document.select("div#sinopsis").lastOrNull()?.ownText()
             author = document.select("div#info-i").text().let {
                 if (it.contains("Autor", true)) {
@@ -136,11 +138,11 @@ abstract class MangaOni :
                 }
             }
             artist = author
-            genre = document.select("div#categ a").joinToString(", ") { it.text() }
+            genres = document.select("div#categ a").map { it.text() }
             status = when (document.selectFirst("strong:contains(Estado) + span")?.text()) {
-                "En desarrollo" -> SManga.ONGOING
-                "Finalizado" -> SManga.COMPLETED
-                else -> SManga.UNKNOWN
+                "En desarrollo" -> SManga.Status.ONGOING
+                "Finalizado" -> SManga.Status.COMPLETED
+                else -> SManga.Status.UNKNOWN
             }
         }
 
@@ -148,8 +150,8 @@ abstract class MangaOni :
             SChapter.create().apply {
                 name = element.text()
                 setUrlWithoutDomain(element.attr("abs:href"))
-                chapter_number = element.select("span").attr("data-num").toFloatOrNull() ?: -1f
-                date_upload = dateFormat.tryParseDateTime(element.select("span").attr("datetime"))
+                chapterNumber = element.select("span").attr("data-num").toFloatOrNull() ?: -1f
+                dateUpload = dateFormat.tryParseDateTime(element.select("span").attr("datetime"))
             }
         }
 
@@ -157,7 +159,7 @@ abstract class MangaOni :
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
 
         val encoded = document.selectFirst("script:containsData(unicap)")
             ?.data()?.substringAfter("'")?.substringBefore("'")

@@ -1,23 +1,22 @@
 package eu.kanade.tachiyomi.extension.all.mangamillion
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.parseAsProto
 import keiyoushi.utils.string
 import keiyoushi.utils.toJsonElement
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -59,7 +58,6 @@ abstract class MangaMillion : KeiSource() {
 
     override fun Headers.Builder.configureHeaders() = apply {
         if (token.isNotEmpty()) set("Access-Token", token)
-        set("Accept", "*/*")
         set("Accept-Language", "de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7")
     }
 
@@ -70,17 +68,17 @@ abstract class MangaMillion : KeiSource() {
             .addQueryParameter("service_language", serviceLang)
             .build()
 
-        client.post(url, EMPTY_BODY).parseAsProto<TokenResponse>().token.accessToken
+        client.post(url, Fetch.XHR, EMPTY_BODY).parseAsProto<TokenResponse>().token.accessToken
             .also { preferences.edit().putString(TOKEN_PREF_KEY, it).apply() }
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$apiUrl/manga_list".toHttpUrl().newBuilder()
             .addQueryParameter("service_language", serviceLang)
             .addQueryParameter("avif_enable", "true")
             .build()
 
-        val result = client.get(url).parseAsProto<SeriesResponse>()
+        val result = client.get(url, Fetch.XHR).parseAsProto<SeriesResponse>()
         val mangas = result.allSeries.seriesList
             .filter { lang in it.languages }
             .sortedByDescending { it.series.views }
@@ -88,13 +86,13 @@ abstract class MangaMillion : KeiSource() {
         return MangasPage(mangas, false)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = "$apiUrl/manga_list".toHttpUrl().newBuilder()
             .addQueryParameter("service_language", serviceLang)
             .addQueryParameter("avif_enable", "true")
             .build()
 
-        val result = client.get(url).parseAsProto<SeriesResponse>()
+        val result = client.get(url, Fetch.XHR).parseAsProto<SeriesResponse>()
         val mangas = result.allSeries.seriesList
             .filter { lang in it.languages }
             .sortedByDescending { it.series.uploadTime }
@@ -122,7 +120,7 @@ abstract class MangaMillion : KeiSource() {
             }
             .build()
 
-        val result = client.get(url).parseAsProto<SearchResponse>()
+        val result = client.get(url, Fetch.XHR).parseAsProto<SearchResponse>()
         val mangas = result.allSeries.seriesList
             .filter { lang in it.languages }
             .map { it.series.toSManga() }
@@ -137,7 +135,7 @@ abstract class MangaMillion : KeiSource() {
             .addQueryParameter("avif_enable", "true")
             .build()
 
-        return client.get(url).parseAsProto<SearchParameterResponse>().searchParameter.toJsonElement()
+        return client.get(url, Fetch.XHR).parseAsProto<SearchParameterResponse>().searchParameter.toJsonElement()
     }
 
     override fun getFilterList(data: JsonElement?): FilterList {
@@ -153,23 +151,23 @@ abstract class MangaMillion : KeiSource() {
         )
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val mangas = async {
-            if (!fetchDetails) return@async manga
+    ): SMangaUpdate = SMangaUpdate(
+        manga = manga@{
+            if (!fetchDetails) return@manga manga
             val url = "$apiUrl/title_detail".toHttpUrl().newBuilder()
                 .addQueryParameter("service_language", serviceLang)
                 .addQueryParameter("avif_enable", "true")
                 .addQueryParameter("original_title_id", manga.url)
                 .build()
-            client.get(url).parseAsProto<DetailsResponse>().detailsEntry.details.toSManga()
-        }
-        val chapterList = async {
-            if (!fetchChapters) return@async chapters
+            client.get(url, Fetch.XHR).parseAsProto<DetailsResponse>().detailsEntry.details.toSManga()
+        },
+        chapters = chapters@{
+            if (!fetchChapters) return@chapters chapters
             val url = "$apiUrl/chapter_list".toHttpUrl().newBuilder()
                 .addQueryParameter("service_language", serviceLang)
                 .addQueryParameter("avif_enable", "true")
@@ -177,27 +175,22 @@ abstract class MangaMillion : KeiSource() {
                 .addQueryParameter("translated_language", lang)
                 .build()
 
-            client.get(url).parseAsProto<ChapterResponse>().chapterEntry.chapterGroups
+            client.get(url, Fetch.XHR).parseAsProto<ChapterResponse>().chapterEntry.chapterGroups
                 .flatMap { it.chapterList }
                 .filter { it.isAvailable }
                 .map { it.toSChapter(manga.url) }
                 .fixExtraChapterNumbers()
                 .reversed()
-        }
-
-        SMangaUpdate(
-            mangas.await(),
-            chapterList.await(),
-        )
-    }
+        },
+    )
 
     private fun List<SChapter>.fixExtraChapterNumbers(): List<SChapter> = apply {
         for (i in indices) {
             val chapter = this[i]
-            if (chapter.chapter_number == -1F) {
-                chapter.chapter_number = when {
-                    i > 0 -> this[i - 1].chapter_number + 0.01F
-                    size > 1 -> this[1].chapter_number - 0.01F
+            if (chapter.chapterNumber == -1F) {
+                chapter.chapterNumber = when {
+                    i > 0 -> this[i - 1].chapterNumber + 0.01F
+                    size > 1 -> this[1].chapterNumber - 0.01F
                     else -> 0F
                 }
             }
@@ -212,7 +205,7 @@ abstract class MangaMillion : KeiSource() {
             .addQueryParameter("quality", "middle")
             .build()
 
-        val viewer = client.get(url).parseAsProto<ViewerResponse>().viewer
+        val viewer = client.get(url, Fetch.XHR).parseAsProto<ViewerResponse>().viewer
         return viewer.pageList.mapIndexed { index, page ->
             Page(index, imageUrl = page.imageUrl + "#${viewer.key}:${viewer.iv}")
         }

@@ -2,15 +2,16 @@ package eu.kanade.tachiyomi.extension.en.ninehentai
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -23,31 +24,24 @@ import java.util.Calendar
 
 @Source
 abstract class NineHentai : KeiSource() {
-
-    // The API's image_server still points old galleries at the dead i.9hentai.com host
-    private val imageBaseUrl: String
-        get() = "https://i.${baseUrl.toHttpUrl().host}/images"
-
-    private fun coverUrl(id: Int) = "$imageBaseUrl/$id/cover.jpg"
-
     // ============================== Popular ==============================
-    override suspend fun getPopularManga(page: Int): MangasPage = search(page = page, sort = 1)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = search(page = page, sort = 1)
 
     // ============================== Latest ===============================
-    override suspend fun getLatestUpdates(page: Int): MangasPage = search(page = page)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = search(page = page)
 
     // ============================== Search ===============================
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host != baseUrl.toHttpUrl().host) return null
         val id = url.pathSegments.getOrNull(1)?.toIntOrNull() ?: return null
 
-        return fetchMangaById(id).let { it.toSManga(coverUrl(it.id)) }
+        return fetchMangaById(id).toSManga()
     }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         if (query.startsWith("id:")) {
             val id = query.substringAfter("id:").toIntOrNull() ?: return MangasPage(emptyList(), false)
-            return MangasPage(listOf(fetchMangaById(id).let { it.toSManga(coverUrl(it.id)) }), false)
+            return MangasPage(listOf(fetchMangaById(id).toSManga()), false)
         }
 
         val sort = filters.firstInstanceOrNull<SortFilter>()?.state ?: 0
@@ -76,24 +70,24 @@ abstract class NineHentai : KeiSource() {
     }
 
     // ============================== Details ==============================
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val response = client.get(getMangaUrl(manga))
+        val response = client.get(getMangaUrl(manga), Fetch.DOCUMENT)
         val path = response.request.url.encodedPath
         val document = response.asJsoup()
 
         document.selectFirst("div#bigcontainer")?.let { info ->
             manga.apply {
                 title = info.select("h1").text()
-                thumbnail_url = manga.url.substringAfter("/g/").substringBefore("/").toIntOrNull()?.let(::coverUrl) ?: thumbnail_url
-                status = SManga.COMPLETED
+                thumbnailUrl = document.selectFirst("meta[property=og:image]")?.attr("content")?.replace("/cover.jpg", "/1.jpg") ?: thumbnailUrl
+                status = SManga.Status.COMPLETED
                 artist = info.selectTextOrNull("div.field-name:contains(Artist:) a.tag")
                 author = info.selectTextOrNull("div.field-name:contains(Group:) a.tag") ?: "Unknown circle"
-                genre = info.selectTextOrNull("div.field-name:contains(Tag:) a.tag")
+                genres = info.select("div.field-name:contains(Tag:) a.tag").eachText()
 
                 description = buildString {
                     info.selectTextOrNull("h2")?.let { append("Alternative Title: ", it, "\n\n") }
@@ -108,7 +102,7 @@ abstract class NineHentai : KeiSource() {
         val time = document.select("div#info div time").text()
         val chapter = SChapter.create().apply {
             name = "Chapter"
-            date_upload = parseChapterDate(time)
+            dateUpload = parseChapterDate(time)
             url = path
         }
 
@@ -118,15 +112,9 @@ abstract class NineHentai : KeiSource() {
     // =============================== Pages ===============================
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val mangaId = chapter.url.substringAfter("/g/").substringBefore("/").toInt()
-        val imageUrl = "$imageBaseUrl/$mangaId"
-        var totalPages = fetchMangaById(mangaId).totalPage
-
-        client.get("$imageUrl/preview/${totalPages}t.jpg", ensureSuccess = false).use { response ->
-            if (response.code == 404) totalPages--
-        }
-
-        return (1..totalPages).map {
-            Page(it - 1, imageUrl = "$imageUrl/$it.jpg")
+        val manga = fetchMangaById(mangaId)
+        return (1..manga.totalPage).map {
+            Page(it - 1, imageUrl = "${manga.imageServer}$it.jpg")
         }
     }
 
@@ -183,14 +171,14 @@ abstract class NineHentai : KeiSource() {
             ),
         )
         val payload = SearchRequestPayload(search = searchRequest)
-        val searchResponse = client.post("$baseUrl$SEARCH_URL", payload.toJsonRequestBody())
+        val searchResponse = client.post("$baseUrl$SEARCH_URL", Fetch.XHR, payload.toJsonRequestBody())
             .parseAs<SearchResponse>()
-        val mangas = searchResponse.results.map { it.toSManga(coverUrl(it.id)) }
+        val mangas = searchResponse.results.map { it.toSManga() }
 
         return MangasPage(mangas, searchResponse.totalCount > page)
     }
 
-    private suspend fun fetchMangaById(id: Int): Manga = client.post("$baseUrl$MANGA_URL", IdRequest(id).toJsonRequestBody())
+    private suspend fun fetchMangaById(id: Int): Manga = client.post("$baseUrl$MANGA_URL", Fetch.XHR, IdRequest(id).toJsonRequestBody())
         .parseAs<SingleMangaResponse>()
         .results
 
@@ -224,7 +212,7 @@ abstract class NineHentai : KeiSource() {
         .filter(String::isNotEmpty)
         .mapNotNull { query ->
             val request = TagRequest(query, type)
-            client.post("$baseUrl$TAG_URL", request.toJsonRequestBody())
+            client.post("$baseUrl$TAG_URL", Fetch.XHR, request.toJsonRequestBody())
                 .parseAs<TagResponse>()
                 .results
                 .firstOrNull()

@@ -6,21 +6,20 @@ import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonElement
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
@@ -34,7 +33,6 @@ import okhttp3.Response
 abstract class PhiliaScans :
     KeiSource(),
     ConfigurableSource {
-
     private val apiUrl: String
         get() = "$baseUrl/api"
 
@@ -57,9 +55,9 @@ abstract class PhiliaScans :
 
     override fun OkHttpClient.Builder.configureClient() = addInterceptor(ImageInterceptor())
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter().apply { state = 2 }, OrderFilter()))
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter().apply { state = 2 }, OrderFilter()))
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter(), OrderFilter()))
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter(), OrderFilter()))
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val url = "$apiUrl/manga".toHttpUrl().newBuilder()
@@ -75,28 +73,27 @@ abstract class PhiliaScans :
             }
             .build()
 
-        val result = client.get(url).parseAs<SeriesResponse>()
+        val result = client.get(url, Fetch.XHR).parseAs<SeriesResponse>()
         return MangasPage(result.items.map { it.toSManga(baseUrl) }, result.hasNextPage())
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val detailsDeferred = async {
-            if (!fetchDetails) return@async manga
-            client.get("$apiUrl/manga/${manga.url}").parseAs<DetailsResponse>().toSManga(baseUrl).apply {
-                url = manga.url
+    ): SMangaUpdate = SMangaUpdate(
+        manga = {
+            if (fetchDetails) {
+                client.get("$apiUrl/manga/${manga.url}", Fetch.XHR).parseAs<DetailsResponse>().toSManga(baseUrl).apply {
+                    url = manga.url
+                }
+            } else {
+                manga
             }
-        }
-        val chaptersDeferred = async {
-            if (!fetchChapters) return@async chapters
-            getChapterList(manga.url)
-        }
-        SMangaUpdate(detailsDeferred.await(), chaptersDeferred.await())
-    }
+        },
+        chapters = { if (fetchChapters) getChapterList(manga.url) else chapters },
+    )
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/series/${manga.url}"
 
@@ -104,12 +101,12 @@ abstract class PhiliaScans :
         if (url.host != baseUrl.toHttpUrl().host || url.pathSegments.firstOrNull() != "series") return null
         val slug = url.pathSegments.getOrNull(1)?.takeIf { it.isNotBlank() } ?: return null
         val manga = SManga.create().apply { this.url = slug }
-        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
     }
 
     private suspend fun getChapterList(slug: String): List<SChapter> {
         val hideLocked = preferences.getBoolean(HIDE_LOCKED_PREF_KEY, false)
-        return client.get("$apiUrl/manga/$slug/chapters").parseAs<ChapterResponse>().items
+        return client.get("$apiUrl/manga/$slug/chapters", Fetch.XHR).parseAs<ChapterResponse>().items
             .filter { !hideLocked || !it.isLocked }
             .map { it.toSChapter(slug) }
     }
@@ -120,6 +117,7 @@ abstract class PhiliaScans :
         val response = client.get(
             "$apiUrl/chapters/$chapterId/page-keys",
             readerHeaders(token),
+            Fetch.XHR,
             ensureSuccess = false,
         )
         if (response.code == 404) {
@@ -128,6 +126,7 @@ abstract class PhiliaScans :
             return refreshed to client.get(
                 "$apiUrl/chapters/$chapterId/page-keys",
                 readerHeaders(refreshed),
+                Fetch.XHR,
             ).parseAs()
         }
         if (!response.isSuccessful) throwReaderError(response)
@@ -138,7 +137,7 @@ abstract class PhiliaScans :
         val parts = chapter.url.split("/")
         val mangaSlug = parts.first()
         val chapterSlug = parts.last()
-        val result = client.get("$apiUrl/manga/$mangaSlug/chapters/$chapterSlug").parseAs<ViewerResponse>()
+        val result = client.get("$apiUrl/manga/$mangaSlug/chapters/$chapterSlug", Fetch.XHR).parseAs<ViewerResponse>()
         if (!result.hasAccess) throw Exception("Log in via WebView and purchase this chapter to read.")
 
         val (token, pageKeyResponse) = fetchPageKeys(result.chapter.id, getReaderAccessToken())
@@ -150,6 +149,7 @@ abstract class PhiliaScans :
             val openResponse = client.post(
                 "$apiUrl/chapters/${result.chapter.id}/open",
                 headers,
+                Fetch.XHR,
                 emptyBody,
             ).parseAs<OpenResponse>()
             val drmCall = client.get(
@@ -157,6 +157,7 @@ abstract class PhiliaScans :
                     .addQueryParameter("session", openResponse.sessionId)
                     .build(),
                 headers,
+                Fetch.XHR,
                 ensureSuccess = false,
             )
             val drmResponse = if (drmCall.isSuccessful) {
@@ -179,7 +180,7 @@ abstract class PhiliaScans :
 
     override val supportsFilterFetching = true
 
-    override suspend fun fetchFilterData(): JsonElement = client.get("$apiUrl/genres").parseAs<List<Genre>>()
+    override suspend fun fetchFilterData(): JsonElement = client.get("$apiUrl/genres", Fetch.XHR).parseAs<List<Genre>>()
         .map { it.toPair() }
         .toJsonElement()
 
@@ -205,7 +206,7 @@ abstract class PhiliaScans :
             }
         }
 
-        val response = client.post("$apiUrl/reader/access-token", tokenHeaders, emptyBody, ensureSuccess = false)
+        val response = client.post("$apiUrl/reader/access-token", tokenHeaders, Fetch.XHR, emptyBody, ensureSuccess = false)
         if (!response.isSuccessful) throwReaderError(response)
 
         val result = response.parseAs<TokenResponse>()

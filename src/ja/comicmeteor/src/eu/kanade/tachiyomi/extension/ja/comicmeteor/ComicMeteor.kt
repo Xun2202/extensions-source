@@ -2,16 +2,17 @@ package eu.kanade.tachiyomi.extension.ja.comicmeteor
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
 import keiyoushi.lib.speedbinb.SpeedBinbInterceptor
 import keiyoushi.lib.speedbinb.fetchPages
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -37,23 +38,23 @@ abstract class ComicMeteor : KeiSource() {
 
     override fun OkHttpClient.Builder.configureClient() = addInterceptor(SpeedBinbInterceptor())
 
-    override suspend fun getPopularManga(page: Int): MangasPage = client.get("$baseUrl/titles").toMangasPage()
+    override suspend fun getPopularMangaList(page: Int): MangasPage = client.get("$baseUrl/titles", Fetch.DOCUMENT).toMangasPage()
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         if (query.isNotBlank()) {
             val url = "$baseUrl/search".toHttpUrl().newBuilder()
                 .addQueryParameter("word", query)
                 .build()
-            return client.get(url).toMangasPage()
+            return client.get(url, Fetch.DOCUMENT).toMangasPage()
         }
 
         val category = filters.firstInstanceOrNull<AllFilter>()?.selected
         val url = "$baseUrl/titles".toHttpUrl().newBuilder().apply {
             category?.let { addQueryParameter(it.key, it.value) }
         }.build()
-        return client.get(url).toMangasPage()
+        return client.get(url, Fetch.DOCUMENT).toMangasPage()
     }
 
     private suspend fun Response.toMangasPage(): MangasPage {
@@ -63,7 +64,7 @@ abstract class ComicMeteor : KeiSource() {
                 setUrlWithoutDomain(it.absUrl("href"))
                 val img = it.selectFirst("img")!!
                 title = img.attr("alt")
-                thumbnail_url = img.absUrl("src")
+                thumbnailUrl = img.absUrl("src")
             }
         }
 
@@ -75,22 +76,22 @@ abstract class ComicMeteor : KeiSource() {
             .apply { request.url.queryParameterNames.forEach { addQueryParameter(it, request.url.queryParameter(it)) } }
             .build()
 
-        val apiMangas = client.get(url).parseAs<ApiTitlesResponse>().data.map { it.toSManga() }
+        val apiMangas = client.get(url, Fetch.XHR).parseAs<ApiTitlesResponse>().data.map { it.toSManga() }
         return MangasPage(mangas + apiMangas, false)
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val details = SManga.create().apply {
             title = document.selectFirst("main h2")!!.text()
             author = document.select("a[href*=/authors/]").joinToString { it.text() }
             description = document.selectFirst("#plot + div")?.textOrNull()
-            genre = document.select("div.pt-5 a.button-gray").joinToString { it.text() }
+            genres = document.select("div.pt-5 a.button-gray").map { it.text() }
         }
 
         val chapterList = document.select(".episodes-container .episode-item")
@@ -115,7 +116,7 @@ abstract class ComicMeteor : KeiSource() {
                             val segments = link.absUrl("href").toHttpUrl().pathSegments
                             url = segments[3]
                             name = document.selectFirst(".latest-episode-title")!!.text()
-                            date_upload = dateFormat.tryParseDate(document.selectFirst(".last-update")?.text()?.substringBefore("更新"))
+                            dateUpload = dateFormat.tryParseDate(document.selectFirst(".last-update")?.text()?.substringBefore("更新"))
                             memo = buildJsonObject {
                                 put("label", segments[1])
                                 put("slug", segments[2])
@@ -133,12 +134,12 @@ abstract class ComicMeteor : KeiSource() {
 
     override fun getChapterUrl(chapter: SChapter): String = "$baseUrl/pt/${chapter.memo["label"]!!.string}/${chapter.memo["slug"]!!.string}/${chapter.url}/viewer"
 
-    override suspend fun getPageList(chapter: SChapter): List<Page> = client.fetchPages(client.get(getChapterUrl(chapter)).asJsoup())
+    override suspend fun getPageList(chapter: SChapter): List<Page> = client.fetchPages(client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup())
 
     override val supportsFilterFetching = true
 
     override suspend fun fetchFilterData(): JsonElement {
-        val document = client.get("$baseUrl/titles").asJsoup()
+        val document = client.get("$baseUrl/titles", Fetch.DOCUMENT).asJsoup()
         return listOf("label" to "レーベルから選ぶ", "genre" to "ジャンルから選ぶ", "category" to "カテゴリから選ぶ").flatMap { (key, heading) ->
             document.selectFirst("h3:contains($heading)")?.nextElementSibling()?.select("a").orEmpty().map {
                 FilterOption(it.text(), key, it.attr("href").substringAfter("="))

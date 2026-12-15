@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "YuriNeko"
-    versionCode = 8
+    versionCode = 11
     contentWarning = ContentWarning.MIXED
-    libVersion = "1.6"
 
     source {
         lang = "vi"

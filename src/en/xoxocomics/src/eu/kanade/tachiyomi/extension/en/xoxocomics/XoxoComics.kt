@@ -3,13 +3,14 @@ package eu.kanade.tachiyomi.extension.en.xoxocomics
 import eu.kanade.tachiyomi.multisrc.wpcomics.WPComics
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.toJsonElement
 import kotlinx.serialization.json.JsonElement
@@ -49,9 +50,9 @@ abstract class XoxoComics : WPComics() {
     override val searchPath = "search-comic"
     override val popularPath = "hot-comic"
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = "$baseUrl/comic-update?page=$page"
-        return parseMangaPage(client.get(url), latestUpdatesSelector(), ::latestUpdatesFromElement)
+        return parseMangaPage(client.get(url, Fetch.DOCUMENT), latestUpdatesSelector(), ::latestUpdatesFromElement)
     }
 
     override fun latestUpdatesSelector() = "li.row"
@@ -61,7 +62,7 @@ abstract class XoxoComics : WPComics() {
             title = it.text()
             setUrlWithoutDomain(it.attr("href"))
         }
-        thumbnail_url = element.select("img").attr("data-original")
+        thumbnailUrl = element.select("img").attr("data-original")
     }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -95,7 +96,7 @@ abstract class XoxoComics : WPComics() {
             }.build()
         }
 
-        return parseMangaPage(client.get(url), searchMangaSelector(), ::searchMangaFromElement)
+        return parseMangaPage(client.get(url, Fetch.DOCUMENT), searchMangaSelector(), ::searchMangaFromElement)
     }
 
     override suspend fun mangaUpdateParse(response: Response, manga: SManga, chapters: List<SChapter>): SMangaUpdate {
@@ -109,7 +110,7 @@ abstract class XoxoComics : WPComics() {
                 doc.select(chapterListSelector()).forEach { chapterList.add(chapterFromElement(it)) }
                 val nextUrl = doc.select("ul.pagination a[rel=next]").firstOrNull()?.absUrl("href")
                     ?: break
-                doc = client.get(nextUrl).asJsoup()
+                doc = client.get(nextUrl, Fetch.DOCUMENT).asJsoup()
             }
             chapterList
         }
@@ -118,12 +119,12 @@ abstract class XoxoComics : WPComics() {
     }
 
     override fun chapterFromElement(element: Element): SChapter = super.chapterFromElement(element).apply {
-        date_upload = element.select("div.col-xs-3").text().toDate()
+        dateUpload = element.select("div.col-xs-3").text().toDate()
     }
 
-    override suspend fun getPageList(chapter: SChapter): List<Page> = parsePageList(client.get(baseUrl + "${chapter.url}/all"))
+    override suspend fun getPageList(chapter: SChapter): List<Page> = parsePageList(client.get(baseUrl + "${chapter.url}/all", Fetch.DOCUMENT))
 
-    override suspend fun fetchFilterData(): JsonElement = client.get("$baseUrl/comic-list").asJsoup().let { document ->
+    override suspend fun fetchFilterData(): JsonElement = client.get("$baseUrl/comic-list", Fetch.DOCUMENT).asJsoup().let { document ->
         parseGenres(document).toJsonElement()
     }
 
@@ -136,7 +137,7 @@ abstract class XoxoComics : WPComics() {
         },
     )
 
-    override fun imageRequest(page: Page): Request = super.imageRequest(page).newBuilder()
+    override fun getImageRequest(page: Page): Request = super.getImageRequest(page).newBuilder()
         .url(page.imageUrl!! + "#imagereq")
         .build()
 }

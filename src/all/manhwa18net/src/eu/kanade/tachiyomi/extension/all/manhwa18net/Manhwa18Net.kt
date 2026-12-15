@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.all.manhwa18net
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
@@ -38,9 +39,9 @@ abstract class Manhwa18Net : KeiSource() {
     // LISTS
     // ============================================================
 
-    override suspend fun getPopularManga(page: Int): MangasPage = parseList(client.get("$baseUrl/manga-list?sort=top&page=$page"))
+    override suspend fun getPopularMangaList(page: Int): MangasPage = parseList(client.get("$baseUrl/manga-list?sort=top&page=$page", Fetch.DOCUMENT))
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = parseList(client.get("$baseUrl/manga-list?sort=update&page=$page"))
+    override suspend fun getLatestMangaList(page: Int): MangasPage = parseList(client.get("$baseUrl/manga-list?sort=update&page=$page", Fetch.DOCUMENT))
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val builder = if (query.isNotEmpty()) {
@@ -68,7 +69,7 @@ abstract class Manhwa18Net : KeiSource() {
             }
         }
 
-        return parseList(client.get(builder.build()))
+        return parseList(client.get(builder.build(), Fetch.DOCUMENT))
     }
 
     private suspend fun parseList(response: Response): MangasPage {
@@ -84,7 +85,7 @@ abstract class Manhwa18Net : KeiSource() {
             SManga.create().apply {
                 title = manga.name
                 url = "/manga/${manga.slug}"
-                thumbnail_url = fixImageUrl(manga.coverUrl ?: manga.thumbUrl)
+                thumbnailUrl = fixImageUrl(manga.coverUrl ?: manga.thumbUrl)
             }
         }
 
@@ -101,13 +102,13 @@ abstract class Manhwa18Net : KeiSource() {
     // DETAILS + CHAPTER LIST
     // ============================================================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val props = extractPageDto(client.get(getMangaUrl(manga))).props
+        val props = extractPageDto(client.get(getMangaUrl(manga), Fetch.DOCUMENT)).props
 
         if (fetchDetails && props.manga == null) throw Exception("Manga details not found")
         if (fetchChapters && props.chapters == null) throw Exception("Chapters not found")
@@ -119,18 +120,18 @@ abstract class Manhwa18Net : KeiSource() {
                 description = mangaDto.pilot?.let { Jsoup.parse(it).text() }
                     ?: mangaDto.description?.let { Jsoup.parse(it).text() }
 
-                thumbnail_url = fixImageUrl(mangaDto.coverUrl ?: mangaDto.thumbUrl)
+                thumbnailUrl = fixImageUrl(mangaDto.coverUrl ?: mangaDto.thumbUrl)
 
-                genre = mangaDto.genres?.joinToString { it.name }
+                genres = mangaDto.genres?.map { it.name }.orEmpty()
 
                 author = mangaDto.artists?.joinToString { it.name }?.ifEmpty { null }
 
                 artist = author
 
                 status = when (mangaDto.statusId) {
-                    0 -> SManga.ONGOING
-                    1, 2 -> SManga.COMPLETED
-                    else -> SManga.UNKNOWN
+                    0 -> SManga.Status.ONGOING
+                    1, 2 -> SManga.Status.COMPLETED
+                    else -> SManga.Status.UNKNOWN
                 }
             }
         } ?: manga
@@ -140,7 +141,7 @@ abstract class Manhwa18Net : KeiSource() {
             SChapter.create().apply {
                 name = chapter.name
                 url = "/manga/$mangaSlug/${chapter.slug}"
-                date_upload = Instant.tryParse(chapter.createdAt)
+                dateUpload = Instant.tryParse(chapter.createdAt)
             }
         } ?: chapters
 
@@ -152,7 +153,7 @@ abstract class Manhwa18Net : KeiSource() {
     // ============================================================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val props = extractPageDto(client.get(getChapterUrl(chapter))).props
+        val props = extractPageDto(client.get(getChapterUrl(chapter), Fetch.DOCUMENT)).props
         val chapterContent = props.chapterContent
             ?: throw Exception("Chapter content not found")
 

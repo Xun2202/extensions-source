@@ -4,15 +4,16 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.put
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.getPreferencesLazy
@@ -37,9 +38,9 @@ abstract class CorocoroOnline :
 
     override fun OkHttpClient.Builder.configureClient() = addInterceptor(ImageInterceptor())
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getRanking(category = null)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getRanking(category = null)
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getUpdateDay(currentDayInJapan)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getUpdateDay(currentDayInJapan)
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val category = filters.firstInstance<CategoryFilter>().value
@@ -62,7 +63,7 @@ abstract class CorocoroOnline :
             .addQueryParameter("rq", "title/list/ranking")
             .build()
 
-        val rankings = client.get(url).parseAsProto<PopularResponse>().rankingLists
+        val rankings = client.get(url, Fetch.XHR).parseAsProto<PopularResponse>().rankingLists
         val ranking = if (category == null) {
             rankings.firstOrNull()
         } else {
@@ -80,24 +81,24 @@ abstract class CorocoroOnline :
             .addQueryParameter("day", day)
             .build()
 
-        val titles = client.get(url).parseAsProto<TitleListView>().list?.titles.orEmpty()
+        val titles = client.get(url, Fetch.XHR).parseAsProto<TitleListView>().list?.titles.orEmpty()
         val mangas = titles.map { it.toSManga() }
         return MangasPage(mangas, false)
     }
 
     private suspend fun getSeriesList(listUrl: HttpUrl): MangasPage {
-        val document = client.get(listUrl).asJsoup()
+        val document = client.get(listUrl, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("div.grid > a[href^='/title/']").map {
             SManga.create().apply {
                 url = it.absUrl("href").toHttpUrl().pathSegments.last()
                 title = it.selectFirst("p.text-black, p")!!.text()
-                thumbnail_url = it.selectFirst("img")?.absUrl("src")
+                thumbnailUrl = it.selectFirst("img")?.absUrl("src")
             }
         }
         return MangasPage(mangas, false)
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -109,7 +110,7 @@ abstract class CorocoroOnline :
             .addQueryParameter("title_id", manga.url)
             .build()
 
-        val details = client.get(url).parseAsProto<TitleDetailView>()
+        val details = client.get(url, Fetch.XHR).parseAsProto<TitleDetailView>()
         val chapterList = details.chapters
             .filter { !hideLocked || !it.isLocked }
             .map { it.toSChapter() }
@@ -118,8 +119,8 @@ abstract class CorocoroOnline :
         val last = chapterList.lastOrNull()
         val isAscending = when {
             first == null || last == null -> false
-            first.date_upload != last.date_upload -> first.date_upload < last.date_upload
-            first.chapter_number > -1 && last.chapter_number > -1 -> first.chapter_number < last.chapter_number
+            first.dateUpload != last.dateUpload -> first.dateUpload < last.dateUpload
+            first.chapterNumber > -1 && last.chapterNumber > -1 -> first.chapterNumber < last.chapterNumber
             else -> first.url.toLong() < last.url.toLong()
         }
 

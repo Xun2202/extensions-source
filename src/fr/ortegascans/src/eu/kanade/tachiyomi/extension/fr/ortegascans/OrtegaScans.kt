@@ -4,15 +4,16 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.extractNextJs
 import keiyoushi.utils.firstInstance
@@ -37,14 +38,14 @@ abstract class OrtegaScans :
         rateLimit(3)
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val filters = getFilterList().apply {
             firstInstance<SortFilter>().state = 0
         }
         return getSearchMangaList(page, "", filters)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val filters = getFilterList().apply {
             firstInstance<SortFilter>().state = 2
         }
@@ -71,18 +72,18 @@ abstract class OrtegaScans :
             addQueryParameter("maxChapters", maxChaptersFilter.value)
         }.build()
 
-        val dto = client.get(url).parseAs<SeriesResponse>()
+        val dto = client.get(url, Fetch.XHR).parseAs<SeriesResponse>()
         val mangas = dto.data.map { it.toSManga(baseUrl) }
         return MangasPage(mangas, dto.hasMore)
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val dto = client.get("$baseUrl/serie/${manga.mangaSlug()}", rscHeaders)
+        val dto = client.get("$baseUrl/serie/${manga.mangaSlug()}", rscHeaders, Fetch.XHR)
             .extractNextJs<MangaDetailsDataDto>()
             ?: throw Exception("Impossible d'extraire les détails du manga")
 
@@ -97,16 +98,17 @@ abstract class OrtegaScans :
 
     override val supportsRelatedMangas = true
 
-    override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> {
-        val document = client.get("$baseUrl/serie/${manga.mangaSlug()}").asJsoup()
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> {
+        val document = client.get("$baseUrl/serie/${manga.mangaSlug()}", Fetch.DOCUMENT).asJsoup()
         val section = document.selectFirst("section:has(h2:containsOwn(Vous aimeriez))")
             ?: return emptyList()
 
         return section.select("a[href^=\"/serie/\"]").mapNotNull { element ->
+            val slug = element.absUrl("href").toHttpUrl().pathSegments[1]
             SManga.create().apply {
-                url = element.absUrl("href").toHttpUrl().pathSegments[1]
+                url = slug
                 title = element.selectFirst("h3")?.text() ?: return@mapNotNull null
-                thumbnail_url = element.selectFirst("img")?.attr("abs:src")
+                thumbnailUrl = "$baseUrl/api/covers/$slug.webp"
             }
         }
     }
@@ -126,6 +128,7 @@ abstract class OrtegaScans :
         val response = client.get(
             "$baseUrl/serie/${chapter.memo.getString("mangaSlug")}/chapter/${chapter.memo.getString("number")}",
             rscHeaders,
+            Fetch.XHR,
         )
         val dto = response.extractNextJs<PageListDto>()
             ?: throw Exception("Impossible d'extraire la liste des pages")

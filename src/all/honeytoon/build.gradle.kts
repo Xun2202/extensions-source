@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "Honeytoon"
-    versionCode = 1
+    versionCode = 2
     contentWarning = ContentWarning.MIXED
-    libVersion = "1.6"
 
     listOf("de", "en", "es", "fr", "it", "pt-BR").forEach {
         source {

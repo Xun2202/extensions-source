@@ -4,15 +4,16 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.getPreferences
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonElement
@@ -28,7 +29,6 @@ import kotlin.time.Duration.Companion.seconds
 abstract class NexusToons :
     KeiSource(),
     ConfigurableSource {
-
     override fun OkHttpClient.Builder.configureClient() = apply {
         addInterceptor(NexusDecrypt.createInterceptor())
         rateLimit(3, 1.seconds)
@@ -41,7 +41,7 @@ abstract class NexusToons :
 
     // ==================== Popular ==========================
 
-    override suspend fun getPopularManga(page: Int) = getSearchMangaList(
+    override suspend fun getPopularMangaList(page: Int) = getSearchMangaList(
         page,
         "",
         FilterList(
@@ -51,18 +51,18 @@ abstract class NexusToons :
 
     // ==================== Latest ==========================
 
-    override suspend fun getLatestUpdates(page: Int) = getSearchMangaList(page, "", FilterList())
+    override suspend fun getLatestMangaList(page: Int) = getSearchMangaList(page, "", FilterList())
 
     // ==================== Search ==========================
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.pathSegments.count(String::isNotBlank) < 2) return null
-        return fetchMangaUpdate(
+        return getMangaUpdate(
             SManga.create().apply { this.url = url.encodedPath },
             emptyList(),
             true,
             false,
-        ).manga
+        ).manga()
     }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -132,7 +132,7 @@ abstract class NexusToons :
         }
 
         return parseSearch(
-            client.get(url.build(), apiHeaders),
+            client.get(url.build(), apiHeaders, Fetch.XHR),
         )
     }
 
@@ -147,14 +147,14 @@ abstract class NexusToons :
 
     override val supportRelatedMangasBySearch = true
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val slug = getMangaSlug(manga.url)
-        val response = client.get("$baseUrl/api/manga/$slug", apiHeaders)
+        val response = client.get("$baseUrl/api/manga/$slug", apiHeaders, Fetch.XHR)
         val mangaDto = response.parseAs<MangaDetailsDto>()
         val chapterList = mangaDto.chapters.orEmpty().map {
             it.toSChapter(mangaDto.slug)
@@ -170,7 +170,7 @@ abstract class NexusToons :
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val chapterId = chapter.url.substringAfter("/read/").substringBefore("/")
-        val response = client.get("$baseUrl/api/read/$chapterId", apiHeaders)
+        val response = client.get("$baseUrl/api/read/$chapterId", apiHeaders, Fetch.XHR)
 
         val readResponse = response.parseAs<ReadResponse>()
         val pages = readResponse.pages
@@ -194,7 +194,7 @@ abstract class NexusToons :
 
     override val supportsFilterFetching = true
 
-    override suspend fun fetchFilterData() = client.get("$baseUrl/api/categories").parseAs<List<GenreDto>>().toJsonElement()
+    override suspend fun fetchFilterData() = client.get("$baseUrl/api/categories", Fetch.XHR).parseAs<List<GenreDto>>().toJsonElement()
 
     override fun getFilterList(data: JsonElement?) = FilterList(
         listOf(

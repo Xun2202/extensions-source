@@ -1,18 +1,17 @@
 package eu.kanade.tachiyomi.extension.all.mayotune
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
 @Source
@@ -29,15 +28,15 @@ abstract class MayoTune : KeiSource() {
     private val source = SManga.create().apply {
         title = names[lang] ?: names["all"]!!
         url = "/"
-        thumbnail_url = "$baseUrl/img/cover.jpg"
+        thumbnailUrl = "$baseUrl/img/cover.jpg"
         author = "Masakuni Igarashi"
     }
 
     // Popular
-    override suspend fun getPopularManga(page: Int): MangasPage = MangasPage(listOf(source), false)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = MangasPage(listOf(source), false)
 
     // Latest
-    override suspend fun getLatestUpdates(page: Int): MangasPage = MangasPage(listOf(source), false)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = MangasPage(listOf(source), false)
 
     // Search
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -57,21 +56,19 @@ abstract class MayoTune : KeiSource() {
         return "$baseUrl/$chapterEndpoint/chapter/$id"
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val details = async { if (fetchDetails) fetchDetails() else manga }
-        val chapterList = async { if (fetchChapters) fetchChapterList() else chapters }
-
-        SMangaUpdate(details.await(), chapterList.await())
-    }
+    ): SMangaUpdate = SMangaUpdate(
+        manga = { if (fetchDetails) fetchDetails() else manga },
+        chapters = { if (fetchChapters) fetchChapterList() else chapters },
+    )
 
     // Details
     private suspend fun fetchDetails(): SManga {
-        val document = client.get(baseUrl + source.url).asJsoup()
+        val document = client.get(baseUrl + source.url, Fetch.DOCUMENT).asJsoup()
         val statusText =
             document.selectFirst("div.text-center:contains(Status)")?.text()
                 ?.substringBefore("Status")
@@ -83,36 +80,37 @@ abstract class MayoTune : KeiSource() {
             artist = source.artist
             author = source.author
             description = document.selectFirst(".text-lg")?.text()
-            genre = document.selectFirst("span.text-sm:nth-child(2)")?.text()?.replace("•", ",")
+            genres = document.selectFirst("span.text-sm:nth-child(2)")?.text()
+                ?.split("•")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
             status = when (statusText) {
-                "Ongoing" -> SManga.ONGOING
-                "Completed" -> SManga.COMPLETED
-                "Cancelled" -> SManga.CANCELLED
-                "Hiatus" -> SManga.ON_HIATUS
-                "Finished" -> SManga.PUBLISHING_FINISHED
-                else -> SManga.UNKNOWN
+                "Ongoing" -> SManga.Status.ONGOING
+                "Completed" -> SManga.Status.COMPLETED
+                "Cancelled" -> SManga.Status.CANCELLED
+                "Hiatus" -> SManga.Status.ON_HIATUS
+                "Finished" -> SManga.Status.PUBLISHING_FINISHED
+                else -> SManga.Status.UNKNOWN
             }
-            thumbnail_url = document.selectFirst("img.object-contain")?.absUrl("src")
-                ?.ifEmpty { source.thumbnail_url }
+            thumbnailUrl = document.selectFirst("img.object-contain")?.absUrl("src")
+                ?.ifEmpty { source.thumbnailUrl }
         }
     }
 
     // Chapters
     private suspend fun fetchChapterList(): List<SChapter> {
-        val chapters = client.get("$baseUrl/api/$chapterEndpoint/chapters").parseAs<List<ChapterDto>>()
+        val chapters = client.get("$baseUrl/api/$chapterEndpoint/chapters", Fetch.XHR).parseAs<List<ChapterDto>>()
         return chapters.sortedByDescending { it.number }.map { chapter ->
             SChapter.create().apply {
                 url = chapter.getChapterURL(chapterEndpoint)
                 name = chapter.getChapterTitle()
-                chapter_number = chapter.number
-                date_upload = chapter.getDateTimestamp()
+                chapterNumber = chapter.number
+                dateUpload = chapter.getDateTimestamp()
             }
         }
     }
 
     // Pages
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val chapterDto = client.get(baseUrl + chapter.url).parseAs<ChapterDto>()
+        val chapterDto = client.get(baseUrl + chapter.url, Fetch.XHR).parseAs<ChapterDto>()
         return List(chapterDto.pageCount) { index ->
             Page(index, imageUrl = "$baseUrl/api/manga/${chapterDto.id}/${index + 1}")
         }

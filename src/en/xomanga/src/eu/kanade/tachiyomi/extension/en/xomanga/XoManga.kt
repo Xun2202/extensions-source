@@ -4,14 +4,15 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import okhttp3.HttpUrl
@@ -21,24 +22,23 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 abstract class XoManga :
     KeiSource(),
     ConfigurableSource {
-
     private val preferences by getPreferencesLazy()
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val body = client.get("$baseUrl/our-works").body.string()
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val body = client.get("$baseUrl/our-works", Fetch.DOCUMENT).body.string()
         val block = EXCLUSIVE_REGEX.find(body)?.groupValues?.get(1) ?: return MangasPage(emptyList(), false)
         val exclusiveTitles = QUOTED_REGEX.findAll(block).map { it.groupValues[1].lowercase().trim().replace(Regex("""\s+"""), " ") }.toSet()
-        val index = client.get("$baseUrl/index.json").parseAs<IndexResponse>()
+        val index = client.get("$baseUrl/index.json", Fetch.XHR).parseAs<IndexResponse>()
         val mangas = index.latest.filter { it.isExclusive(exclusiveTitles) }.map { it.toSManga(baseUrl) }
         return MangasPage(mangas, false)
     }
 
     // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val result = client.get("$baseUrl/index.json").parseAs<IndexResponse>()
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        val result = client.get("$baseUrl/index.json", Fetch.XHR).parseAs<IndexResponse>()
         val mangas = result.latest.map { it.toSManga(baseUrl) }
         return MangasPage(mangas, false)
     }
@@ -46,7 +46,7 @@ abstract class XoManga :
     // =============================== Search ===============================
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
-        val result = client.get("$baseUrl/index.json").parseAs<IndexResponse>()
+        val result = client.get("$baseUrl/index.json", Fetch.XHR).parseAs<IndexResponse>()
         val mangas = result.latest
             .filter { it.matchesQuery(query) }
             .map { it.toSManga(baseUrl) }
@@ -60,7 +60,7 @@ abstract class XoManga :
         }
 
         return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false)
-            .manga
+            .manga()
             .apply {
                 initialized = true
                 this.url = id
@@ -69,13 +69,13 @@ abstract class XoManga :
 
     // =========================== Manga Updates ============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val details = client.get("$baseUrl/manga/${manga.url}/details.json").parseAs<DetailsResponse>()
+        val details = client.get("$baseUrl/manga/${manga.url}/details.json", Fetch.XHR).parseAs<DetailsResponse>()
         val hideVip = hideVIP()
 
         return SMangaUpdate(
@@ -104,7 +104,7 @@ abstract class XoManga :
         val url = "$baseUrl/${chapter.url}".toHttpUrl()
         val slug = url.pathSegments.first()
         val chapterNum = url.fragment
-        val images = client.get("$baseUrl/manga/$slug/chapters/$chapterNum.json")
+        val images = client.get("$baseUrl/manga/$slug/chapters/$chapterNum.json", Fetch.XHR)
             .parseAs<ImageResponse>().images
 
         return images.mapIndexed { i, url ->

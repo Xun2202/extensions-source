@@ -4,15 +4,16 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.getString
@@ -58,8 +59,8 @@ abstract class Viz :
         }
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val response = client.get("$baseUrl/manga-books/$servicePath/section/trending-manga", cacheControl = CacheControl.FORCE_NETWORK)
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val response = client.get("$baseUrl/manga-books/$servicePath/section/trending-manga", Fetch.DOCUMENT, cacheControl = CacheControl.FORCE_NETWORK)
         return parseMangaPage(response)
     }
 
@@ -69,8 +70,8 @@ abstract class Viz :
         return MangasPage(mangas, false)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val response = client.get("$baseUrl/manga-books/$servicePath/section/free-chapters", cacheControl = CacheControl.FORCE_NETWORK)
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        val response = client.get("$baseUrl/manga-books/$servicePath/section/free-chapters", Fetch.DOCUMENT, cacheControl = CacheControl.FORCE_NETWORK)
         return parseMangaPage(response)
     }
 
@@ -79,7 +80,7 @@ abstract class Viz :
             .addQueryParameter("search", query)
             .addQueryParameter("category", searchPath)
             .build()
-        val document = client.get(url, cacheControl = CacheControl.FORCE_NETWORK).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT, cacheControl = CacheControl.FORCE_NETWORK).asJsoup()
         val mangas = document.select("div.p-cs-tile a.o_property-link").map(::mangaFromElement)
             .filter { manga -> manga.title.contains(query, true) }
         return MangasPage(mangas, false)
@@ -95,12 +96,12 @@ abstract class Viz :
             this.url = seriesSlug
         }
 
-        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
     }
 
     private fun mangaFromElement(element: Element): SManga = SManga.create().apply {
         title = element.selectFirst("div.pad-x-rg")!!.text()
-        thumbnail_url = element.selectFirst("div.pos-r img.disp-bl")?.absUrl("data-original")
+        thumbnailUrl = element.selectFirst("div.pos-r img.disp-bl")?.absUrl("data-original")
         url = element.absUrl("href").toHttpUrl().pathSegments[2]
     }
 
@@ -113,13 +114,13 @@ abstract class Viz :
         return "$baseUrl/$servicePath/$slug/chapter/$chapterId"
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga), cacheControl = CacheControl.FORCE_NETWORK).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT, cacheControl = CacheControl.FORCE_NETWORK).asJsoup()
 
         val seriesIntro = document.selectFirst("section#series-intro")!!
         val sManga = SManga.create().apply {
@@ -127,7 +128,7 @@ abstract class Viz :
             title = seriesIntro.selectFirst("h2")!!.text()
             author = seriesIntro.selectFirst("span.disp-bl--bm")?.text()?.replace("Created by ", "")
             description = seriesIntro.selectFirst("h2 + div")?.text()
-            thumbnail_url = document.selectFirst("meta[property=og:image]")?.absUrl("content")
+            thumbnailUrl = document.selectFirst("meta[property=og:image]")?.absUrl("content")
                 ?: document.selectFirst("section.section_chapters td a > img")?.absUrl("data-original")
         }
 
@@ -159,11 +160,11 @@ abstract class Viz :
                 } else {
                     name = lock + (it.selectFirst("div:nth-child(2) table")?.selectFirst("td")?.text() ?: "Oneshot")
                     dateTable.selectFirst("td[align=right], td > span")?.text()?.let { dateStr ->
-                        date_upload = DATE_FORMATTER.tryParseDate(dateStr, ZoneOffset.UTC)
+                        dateUpload = DATE_FORMATTER.tryParseDate(dateStr, ZoneOffset.UTC)
                     }
                 }
 
-                chapter_number = name.substringAfter("Ch. ").substringBefore(':').trim().toFloatOrNull() ?: -1F
+                chapterNumber = name.substringAfter("Ch. ").substringBefore(':').trim().toFloatOrNull() ?: -1F
                 val cleanUrl = if (isMarkupLocked) urlStr.substringAfter(",'").substringBeforeLast("'") else urlStr
                 val absoluteUrl = if (cleanUrl.startsWith("http")) cleanUrl else "$baseUrl$cleanUrl"
                 val paths = absoluteUrl.toHttpUrl().pathSegments
@@ -173,13 +174,13 @@ abstract class Viz :
                     put("slug", paths[1])
                 }
             }
-        }.sortedByDescending { it.chapter_number }
+        }.sortedByDescending { it.chapterNumber }
 
         return SMangaUpdate(sManga, chapterList)
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val pageCount = document.selectFirst("script:containsData(var pages)")!!.data()
             .substringAfter("= ")
             .substringBefore(";")
@@ -218,13 +219,13 @@ abstract class Viz :
             .addQueryParameter("pages", index)
             .build()
 
-        return client.get(pageUrl, newHeaders, CacheControl.FORCE_NETWORK).parseAs()
+        return client.get(pageUrl, newHeaders, Fetch.XHR, CacheControl.FORCE_NETWORK).parseAs()
     }
 
     private val subscription = Regex("""var $subscriber\s*=\s*(true|false)""")
 
     private suspend fun checkIfIsLoggedIn(): Boolean = try {
-        val document = client.get("$baseUrl/account/refresh_login_links").asJsoup()
+        val document = client.get("$baseUrl/account/refresh_login_links", Fetch.DOCUMENT).asJsoup()
         loggedIn = document.selectFirst("div#o_account-links-content")
             ?.attr("logged_in")?.toBoolean() ?: false
 

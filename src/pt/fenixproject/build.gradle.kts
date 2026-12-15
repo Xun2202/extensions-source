@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "Fenix Project"
-    versionCode = 59
+    versionCode = 60
     contentWarning = ContentWarning.NSFW
-    libVersion = "1.6"
 
     source {
         lang = "pt-BR"

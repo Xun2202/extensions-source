@@ -1,9 +1,8 @@
 package eu.kanade.tachiyomi.extension.es.barmanga
 
 import eu.kanade.tachiyomi.multisrc.madara.Madara
-import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.source.model.Page
 import keiyoushi.annotation.Source
+import keiyoushi.source.model.Page
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonString
 import kotlinx.serialization.Serializable
@@ -32,10 +31,10 @@ abstract class BarManga : Madara() {
             }
     }
 
-    override fun imageRequest(page: Page): Request {
+    override fun getImageRequest(page: Page): Request {
         val dto = runCatching {
             page.imageUrl!!.parseAs<PageDto>()
-        }.getOrElse { return super.imageRequest(page) }
+        }.getOrElse { return super.getImageRequest(page) }
         val body = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("action", dto.action)
@@ -46,15 +45,15 @@ abstract class BarManga : Madara() {
             .build()
 
         val imageHeaders = headers.newBuilder()
-            .set("Accept", "*/*")
             .set("Origin", baseUrl)
-            .set("Sec-Fetch-Dest", "empty")
-            .set("Sec-Fetch-Mode", "cors")
-            .set("Sec-Fetch-Site", "same-origin")
             .set("X-Requested-With", "XMLHttpRequest")
             .set("Referer", page.url)
             .build()
-        return POST("$baseUrl/wp-admin/admin-ajax.php", imageHeaders, body)
+        return Request.Builder()
+            .url("$baseUrl/wp-admin/admin-ajax.php")
+            .headers(imageHeaders)
+            .post(body)
+            .build()
     }
 
     @Serializable

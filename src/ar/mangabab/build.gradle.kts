@@ -7,9 +7,8 @@ plugins {
 keiyoushi {
     name = "Manga Bab"
     pkgName = "ar.arabhentai"
-    versionCode = 2
+    versionCode = 3
     contentWarning = ContentWarning.NSFW
-    libVersion = "1.6"
 
     source {
         name = "مانجا باب"

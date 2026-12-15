@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "Temple Scan"
-    versionCode = 63
+    versionCode = 71
     contentWarning = ContentWarning.NSFW
-    libVersion = "1.6"
 
     source {
         lang = "en"
@@ -19,4 +18,8 @@ keiyoushi {
     deeplink {
         path("/comic/..*")
     }
+}
+
+dependencies {
+    implementation(project(":lib:cronet"))
 }

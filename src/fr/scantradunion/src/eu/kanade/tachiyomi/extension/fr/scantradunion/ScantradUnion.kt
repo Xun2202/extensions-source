@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.fr.scantradunion
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.tryParseDate
 import okhttp3.HttpUrl
@@ -22,13 +23,13 @@ abstract class ScantradUnion : KeiSource() {
 
     // ========================= Popular =========================
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val document = client.get("$baseUrl/projets/").asJsoup()
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val document = client.get("$baseUrl/projets/", Fetch.DOCUMENT).asJsoup()
         val mangas = document.select(".index-top3-a").map { element ->
             SManga.create().apply {
                 title = formatMangaTitle(element.select(".index-top3-title").text())
                 setUrlWithoutDomain(element.attr("href"))
-                thumbnail_url = element.select(".index-top3-bg").attr("style")
+                thumbnailUrl = element.select(".index-top3-bg").attr("style")
                     .substringAfter("background:url('")
                     .substringBefore("')")
             }
@@ -38,13 +39,13 @@ abstract class ScantradUnion : KeiSource() {
 
     // ========================= Latest =========================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val document = client.get(baseUrl).asJsoup()
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        val document = client.get(baseUrl, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select(".dernieresmaj .colonne").map { element ->
             SManga.create().apply {
                 val titleLink = element.selectFirst("a.text-truncate")!!
                 title = formatMangaTitle(titleLink.text())
-                thumbnail_url = element.select("img.attachment-thumbnail").attr("src")
+                thumbnailUrl = element.select("img.attachment-thumbnail").attr("src")
                 author = element.select(".nomteam").text()
                 artist = author
                 setUrlWithoutDomain(titleLink.attr("href"))
@@ -69,7 +70,7 @@ abstract class ScantradUnion : KeiSource() {
             else -> return null
         }
 
-        val document = client.get(mangaUrl).asJsoup()
+        val document = client.get(mangaUrl, Fetch.DOCUMENT).asJsoup()
         if (document.selectFirst(".projet-description") == null) return null
 
         return document.toSManga().apply {
@@ -85,14 +86,14 @@ abstract class ScantradUnion : KeiSource() {
             addQueryParameter("p_asp_data", SEARCH_URL_SUFFIX_DATA)
         }.build()
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
 
         val mangas = document.select("article.post-outer").map { element ->
             SManga.create().apply {
                 val titleLinkElem = element.selectFirst("a.index-post-header-a")!!
                 title = formatMangaTitle(titleLinkElem.text())
                 setUrlWithoutDomain(titleLinkElem.attr("href"))
-                thumbnail_url = element.select("img.wp-post-image").attr("src")
+                thumbnailUrl = element.select("img.wp-post-image").attr("src")
             }
         }
 
@@ -101,13 +102,13 @@ abstract class ScantradUnion : KeiSource() {
 
     // ========================= Details & Chapters =========================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(document.toSManga(), document.toChapterList())
     }
 
@@ -116,7 +117,7 @@ abstract class ScantradUnion : KeiSource() {
         val statusStr = select(".label.label-primary").getOrNull(2)?.text() ?: ""
 
         this.title = formatMangaTitle(title)
-        thumbnail_url = select(".projet-image img").attr("src")
+        thumbnailUrl = select(".projet-image img").attr("src")
         description = select(".sContent").text()
         author = select("div.project-details a[href*=auteur]")
             .joinToString(", ") { it.text() }
@@ -135,8 +136,8 @@ abstract class ScantradUnion : KeiSource() {
             val chapterNumberStrFormatted = formatMangaNumber(chapterNumberStr)
 
             name = listOf(chapterNumberStrFormatted, chapterName).filter(String::isNotBlank).joinToString(" - ")
-            date_upload = DATE_FORMAT.tryParseDate(dateUploadStr)
-            scanlator = element.select(".btnteam").joinToString(" ") { it.text() }
+            dateUpload = DATE_FORMAT.tryParseDate(dateUploadStr)
+            scanlators = element.select(".btnteam").map { it.text() }
             setUrlWithoutDomain(url)
         }
     }
@@ -144,7 +145,7 @@ abstract class ScantradUnion : KeiSource() {
     // ========================= Pages =========================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         return document.select("#webtoon a img")
             .map { imgElem ->
                 val imgElemDataSrc = imgElem.attr("data-src")
@@ -164,11 +165,11 @@ abstract class ScantradUnion : KeiSource() {
 
     private fun formatMangaTitle(value: String): String = value.removePrefix("[Partenaire]").trim()
 
-    private fun mapMangaStatusStringToConst(status: String): Int = when (status.trim().lowercase(Locale.FRENCH)) {
-        "en cours" -> SManga.ONGOING
-        "terminé" -> SManga.COMPLETED
-        "licencié" -> SManga.LICENSED
-        else -> SManga.UNKNOWN
+    private fun mapMangaStatusStringToConst(status: String): SManga.Status = when (status.trim().lowercase(Locale.FRENCH)) {
+        "en cours" -> SManga.Status.ONGOING
+        "terminé" -> SManga.Status.COMPLETED
+        "licencié" -> SManga.Status.LICENSED
+        else -> SManga.Status.UNKNOWN
     }
 
     companion object {

@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.fr.lesporoiniens
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
 import kotlinx.coroutines.async
@@ -44,13 +45,13 @@ abstract class LesPoroiniens : KeiSource() {
         response
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = fetchCatalogue().toMangasPage()
+    override suspend fun getPopularMangaList(page: Int): MangasPage = fetchCatalogue().toMangasPage()
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val trimmedQuery = query.trim()
-        if (trimmedQuery.isBlank()) return getPopularManga(page)
+        if (trimmedQuery.isBlank()) return getPopularMangaList(page)
         if (page > 1) return MangasPage(emptyList(), false)
         return catalogueSearch(trimmedQuery)
     }
@@ -58,7 +59,7 @@ abstract class LesPoroiniens : KeiSource() {
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host != baseUrl.toHttpUrl().host) return null
         val direct = try {
-            val document = client.get(url).asJsoup()
+            val document = client.get(url, Fetch.DOCUMENT).asJsoup()
             document.selectFirst(SERIES_DATA_SELECTOR)?.html()?.parseAs<SeriesData>()
         } catch (e: CancellationException) {
             throw e
@@ -89,7 +90,7 @@ abstract class LesPoroiniens : KeiSource() {
     }
 
     private suspend fun fetchCatalogue(): List<SeriesData> {
-        val config = client.get("$baseUrl/data/config.json").parseAs<ConfigResponse>()
+        val config = client.get("$baseUrl/data/config.json", Fetch.XHR).parseAs<ConfigResponse>()
         return fetchSeriesFiles(config.localSeriesFiles)
     }
 
@@ -97,7 +98,7 @@ abstract class LesPoroiniens : KeiSource() {
         fileNames.map { fileName ->
             async {
                 try {
-                    client.get("$baseUrl/data/series/$fileName").parseAs<SeriesData>()
+                    client.get("$baseUrl/data/series/$fileName", Fetch.XHR).parseAs<SeriesData>()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -107,13 +108,13 @@ abstract class LesPoroiniens : KeiSource() {
         }.awaitAll().filterNotNull()
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val seriesData = document.selectFirst(SERIES_DATA_SELECTOR)!!.html().parseAs<SeriesData>()
         return SMangaUpdate(seriesData.toDetailedSManga(), buildChapterList(seriesData))
     }
@@ -143,17 +144,17 @@ abstract class LesPoroiniens : KeiSource() {
             val chapter = SChapter.create().apply {
                 name = baseName
                 url = "$mangaUrl/$chapterNumber"
-                chapter_number = chapterNumber.toFloatOrNull() ?: -1f
-                date_upload = chapterData.lastUpdated * 1000L
+                this.chapterNumber = chapterNumber.toFloatOrNull() ?: -1f
+                dateUpload = chapterData.lastUpdated * 1000L
             }
             chapterList.add(chapter)
         }
 
-        return chapterList.sortedByDescending { it.chapter_number }
+        return chapterList.sortedByDescending { it.chapterNumber }
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val chapterNumber = chapter.url.trimEnd('/').substringAfterLast('/')
         val jsonData = document.selectFirst(READER_DATA_SELECTOR)!!.html()
 
@@ -166,10 +167,10 @@ abstract class LesPoroiniens : KeiSource() {
 
         val imageUrls = if (chapterUrl.contains("imgchest")) {
             val chapterId = chapterUrl.substringAfterLast("/")
-            client.get("$baseUrl/api/imgchest-chapter-pages?id=$chapterId").parseAs<List<PageData>>()
+            client.get("$baseUrl/api/imgchest-chapter-pages?id=$chapterId", Fetch.XHR).parseAs<List<PageData>>()
                 .map { it.link }
         } else {
-            client.get("$baseUrl$chapterUrl").parseAs<List<String>>()
+            client.get("$baseUrl$chapterUrl", Fetch.XHR).parseAs<List<String>>()
         }
         return imageUrls.mapIndexed { index, imageUrl ->
             Page(index, imageUrl = imageUrl)

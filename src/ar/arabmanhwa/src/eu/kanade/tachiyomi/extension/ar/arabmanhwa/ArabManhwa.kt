@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.ar.arabmanhwa
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -18,9 +19,9 @@ import java.time.Instant
 
 @Source
 abstract class ArabManhwa : KeiSource() {
-    override suspend fun getPopularManga(page: Int): MangasPage = browse(page, "popular")
+    override suspend fun getPopularMangaList(page: Int): MangasPage = browse(page, "popular")
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = browse(page, null)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = browse(page, null)
 
     private suspend fun browse(page: Int, sort: String?): MangasPage {
         val url = baseUrl.toHttpUrl().newBuilder().apply {
@@ -29,7 +30,7 @@ abstract class ArabManhwa : KeiSource() {
             addPathSegment("")
             if (sort != null) addQueryParameter("sort", sort)
         }.build()
-        return parseList(client.get(url).asJsoup())
+        return parseList(client.get(url, Fetch.DOCUMENT).asJsoup())
     }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -38,7 +39,7 @@ abstract class ArabManhwa : KeiSource() {
             addPathSegment("")
             addQueryParameter("s", query)
         }.build()
-        return parseList(client.get(url).asJsoup())
+        return parseList(client.get(url, Fetch.DOCUMENT).asJsoup())
     }
 
     private fun parseList(document: Document): MangasPage {
@@ -46,7 +47,7 @@ abstract class ArabManhwa : KeiSource() {
             SManga.create().apply {
                 setUrlWithoutDomain(element.selectFirst("a.card__cover")!!.absUrl("href"))
                 title = element.selectFirst(".card__title")!!.text()
-                thumbnail_url = element.selectFirst("img")?.absUrl("src")
+                thumbnailUrl = element.selectFirst("img")?.absUrl("src")
             }
         }
         return MangasPage(mangas, document.selectFirst("a[rel=next]") != null)
@@ -54,23 +55,23 @@ abstract class ArabManhwa : KeiSource() {
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host != baseUrl.toHttpUrl().host || url.pathSegments.firstOrNull() != "manga") return null
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         return parseDetails(document).apply { this.url = url.encodedPath }
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
-        val knownDates = chapters.associate { it.url to it.date_upload }
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
+        val knownDates = chapters.associate { it.url to it.dateUpload }
         val chapterList = document.select("a.chapter-row").map { element ->
             SChapter.create().apply {
                 setUrlWithoutDomain(element.absUrl("href"))
                 name = element.selectFirst(".chapter-row__l")!!.text()
-                date_upload = parseRelativeDate(element.selectFirst(".chapter-row__d")?.text().orEmpty(), knownDates[url])
+                dateUpload = parseRelativeDate(element.selectFirst(".chapter-row__d")?.text().orEmpty(), knownDates[url])
             }
         }
         return SMangaUpdate(parseDetails(document), chapterList)
@@ -78,13 +79,13 @@ abstract class ArabManhwa : KeiSource() {
 
     private fun parseDetails(document: Document) = SManga.create().apply {
         title = document.selectFirst("h1.thead__title")!!.text()
-        thumbnail_url = document.selectFirst(".thead__cover img")?.absUrl("src")
+        thumbnailUrl = document.selectFirst(".thead__cover img")?.absUrl("src")
         description = document.selectFirst("#syn-body")?.text()
-        genre = document.select(".tgenres a").joinToString { it.text() }
+        genres = document.select(".tgenres a").map { it.text() }
         status = when {
-            document.selectFirst(".thead__badges .badge--ongoing") != null -> SManga.ONGOING
-            document.selectFirst(".thead__badges .badge--completed") != null -> SManga.COMPLETED
-            else -> SManga.UNKNOWN
+            document.selectFirst(".thead__badges .badge--ongoing") != null -> SManga.Status.ONGOING
+            document.selectFirst(".thead__badges .badge--completed") != null -> SManga.Status.COMPLETED
+            else -> SManga.Status.UNKNOWN
         }
     }
 
@@ -104,7 +105,7 @@ abstract class ArabManhwa : KeiSource() {
         return knownDate?.takeIf { it in oldest..newest } ?: newest
     }
 
-    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter)).asJsoup()
+    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         .select(".reader img[data-src]")
         .mapIndexed { i, img -> Page(i, imageUrl = img.absUrl("data-src")) }
 

@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.tr.sunsetmanga
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParseDate
@@ -35,7 +36,7 @@ abstract class SunsetManga : KeiSource() {
 
     private suspend fun getNonce(): String {
         nonce?.let { return it }
-        val scriptData = client.get(baseUrl).asJsoup()
+        val scriptData = client.get(baseUrl, Fetch.DOCUMENT).asJsoup()
             .select("script")
             .firstOrNull { it.data().contains("sunsetGlobalData") }
             ?.data().orEmpty()
@@ -47,9 +48,9 @@ abstract class SunsetManga : KeiSource() {
 
     private inline fun <reified T> Response.parseJson(): T = parseAs { it.removePrefix("\uFEFF") }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getCatalog(page, "rating")
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getCatalog(page, "rating")
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getCatalog(page, "latest")
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getCatalog(page, "latest")
 
     private suspend fun getCatalog(page: Int, sort: String): MangasPage {
         val filters = buildJsonObject {
@@ -65,7 +66,7 @@ abstract class SunsetManga : KeiSource() {
             .add("filters", filters)
             .add("nonce", getNonce())
             .build()
-        val response = client.post(ajaxUrl, body = body).parseJson<CatalogResponse>()
+        val response = client.post(ajaxUrl, fetch = Fetch.DOCUMENT, body = body).parseJson<CatalogResponse>()
         val data = response.data?.takeIf { response.success } ?: return MangasPage(emptyList(), false)
         val document = Jsoup.parseBodyFragment(data.html)
         val mangas = document.select("div.group.relative > a[href*=/manga/]").mapNotNull(::parseCard)
@@ -77,7 +78,7 @@ abstract class SunsetManga : KeiSource() {
         return SManga.create().apply {
             this.title = title
             setUrlWithoutDomain(element.attr("abs:href"))
-            thumbnail_url = element.selectFirst("img")?.attr("abs:src")
+            thumbnailUrl = element.selectFirst("img")?.attr("abs:src")
         }
     }
 
@@ -89,42 +90,42 @@ abstract class SunsetManga : KeiSource() {
             .add("search_term", query)
             .add("nonce", getNonce())
             .build()
-        val results = client.post(ajaxUrl, body = body).parseJson<List<SearchResult>>()
+        val results = client.post(ajaxUrl, fetch = Fetch.XHR, body = body).parseJson<List<SearchResult>>()
         val mangas = results.mapNotNull { result ->
             val title = result.title.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             SManga.create().apply {
                 this.title = title
                 setUrlWithoutDomain(result.url)
-                thumbnail_url = result.thumbnail
+                thumbnailUrl = result.thumbnail
             }
         }
         return MangasPage(mangas, false)
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(parseDetails(document, manga), parseChapters(document))
     }
 
     private fun parseDetails(document: Document, manga: SManga): SManga = SManga.create().apply {
         url = manga.url
         title = document.selectFirst("h1.manga-title")?.text() ?: manga.title
-        thumbnail_url = document.selectFirst("meta[property=og:image]")?.attr("content")
+        thumbnailUrl = document.selectFirst("meta[property=og:image]")?.attr("content")
         description = document.selectFirst("meta[name=description]")?.attr("content")
-        genre = document.select("a[role=listitem][href*=/tur/]").joinToString { it.text() }
+        genres = document.select("a[role=listitem][href*=/tur/]").map { it.text() }
         status = document.selectFirst("a[aria-label*=durumundaki]")?.attr("href").parseStatus()
         initialized = true
     }
 
-    private fun String?.parseStatus(): Int = when (this?.toHttpUrlOrNull()?.queryParameter("status")) {
-        "ongoing" -> SManga.ONGOING
-        "finished" -> SManga.COMPLETED
-        else -> SManga.UNKNOWN
+    private fun String?.parseStatus(): SManga.Status = when (this?.toHttpUrlOrNull()?.queryParameter("status")) {
+        "ongoing" -> SManga.Status.ONGOING
+        "finished" -> SManga.Status.COMPLETED
+        else -> SManga.Status.UNKNOWN
     }
 
     private fun parseChapters(document: Document): List<SChapter> {
@@ -135,13 +136,13 @@ abstract class SunsetManga : KeiSource() {
             SChapter.create().apply {
                 this.name = name
                 setUrlWithoutDomain(anchor.attr("abs:href"))
-                date_upload = dateFormat.tryParseDate(element.selectFirst(".chapter-date span")?.text())
+                dateUpload = dateFormat.tryParseDate(element.selectFirst(".chapter-date span")?.text())
             }
         }
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val pages = document.select(".protected-image-container[data-token]").mapIndexedNotNull { index, element ->
             val token = element.attr("data-token").takeIf { it.isNotBlank() }
                 ?: return@mapIndexedNotNull null
@@ -153,7 +154,7 @@ abstract class SunsetManga : KeiSource() {
         return pages
     }
 
-    override fun imageRequest(page: Page): Request {
+    override fun getImageRequest(page: Page): Request {
         val body = FormBody.Builder()
             .add("action", "get_protected_image")
             .add("token", page.imageUrl!!)
@@ -162,6 +163,7 @@ abstract class SunsetManga : KeiSource() {
             .url(ajaxUrl)
             .post(body)
             .headers(headers)
+            .header("Origin", baseUrl)
             .build()
     }
 }

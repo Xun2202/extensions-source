@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.fr.scanhentaimenu
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.parseAs
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -18,11 +19,11 @@ abstract class XManga : KeiSource() {
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter("views")))
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter("views")))
 
     // ============================== Latest ================================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter("latest")))
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter("latest")))
 
     // ============================== Search ================================
 
@@ -81,7 +82,7 @@ abstract class XManga : KeiSource() {
             }
         }.build()
 
-        val response = client.get(url).parseAs<MangaListResponse>()
+        val response = client.get(url, Fetch.XHR).parseAs<MangaListResponse>()
         val mangas = response.mangas.map { it.toSManga(baseUrl) }
         val hasNextPage = response.pagination?.let { it.current < it.totalPages } ?: false
         return MangasPage(mangas, hasNextPage)
@@ -94,12 +95,12 @@ abstract class XManga : KeiSource() {
             segments.size == 1 -> segments[0]
             else -> return null
         }
-        return fetchMangaUpdate(
+        return getMangaUpdate(
             SManga.create().apply { this.url = slug },
             emptyList(),
             fetchDetails = true,
             fetchChapters = false,
-        ).manga
+        ).manga()
     }
 
     // ============================== Filters ===============================
@@ -115,14 +116,14 @@ abstract class XManga : KeiSource() {
 
     // ============================== Details ===============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val apiUrl = "$baseUrl/api/mangas/${manga.url}"
-        val response = client.get(apiUrl).parseAs<MangaDetailResponse>()
+        val response = client.get(apiUrl, Fetch.XHR).parseAs<MangaDetailResponse>()
         val mangaDetail = response.manga ?: throw Exception("Manga introuvable (${manga.url})")
 
         val updatedManga = mangaDetail.toSManga(baseUrl)
@@ -139,7 +140,7 @@ abstract class XManga : KeiSource() {
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val apiUrl = "$baseUrl/api/mangas/read/${chapter.url}"
-        val response = client.get(apiUrl).parseAs<ChapterResponse>()
+        val response = client.get(apiUrl, Fetch.XHR).parseAs<ChapterResponse>()
         val chapterDetail = response.chapter ?: throw Exception("Chapitre introuvable (${chapter.url})")
 
         return chapterDetail.pages.mapIndexed { index, pageItem ->

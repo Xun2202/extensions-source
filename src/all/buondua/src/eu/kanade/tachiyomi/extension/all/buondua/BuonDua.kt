@@ -6,17 +6,16 @@ import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
-import keiyoushi.lib.randomua.UserAgentType
-import keiyoushi.lib.randomua.setRandomUserAgent
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
@@ -26,7 +25,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
-import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -45,15 +43,13 @@ abstract class BuonDua :
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(10, 1.seconds) { it.host == baseUrlHost }
 
-    override fun Headers.Builder.configureHeaders(): Headers.Builder = setRandomUserAgent(UserAgentType.MOBILE)
-
     private val preferences by getPreferencesLazy()
 
     // Latest
-    override suspend fun getLatestUpdates(page: Int): MangasPage = parseMangasPage(client.get("$baseUrl/?start=${20 * (page - 1)}"))
+    override suspend fun getLatestMangaList(page: Int): MangasPage = parseMangasPage(client.get("$baseUrl/?start=${20 * (page - 1)}", Fetch.DOCUMENT))
 
     // Popular
-    override suspend fun getPopularManga(page: Int): MangasPage = parseMangasPage(client.get("$baseUrl/hot?start=${20 * (page - 1)}"))
+    override suspend fun getPopularMangaList(page: Int): MangasPage = parseMangasPage(client.get("$baseUrl/hot?start=${20 * (page - 1)}", Fetch.DOCUMENT))
 
     // Search
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -64,11 +60,11 @@ abstract class BuonDua :
                     addQueryParameter("search", query)
                     addQueryParameter("start", (20 * (page - 1)).toString())
                 }.build()
-                parseMangasPage(client.get(url))
+                parseMangasPage(client.get(url, Fetch.DOCUMENT))
             }
             tagFilter?.state?.isNotEmpty() == true ->
-                parseMangasPage(client.get("$baseUrl/tag/${tagFilter.state}&start=${20 * (page - 1)}"))
-            else -> getPopularManga(page)
+                parseMangasPage(client.get("$baseUrl/tag/${tagFilter.state}&start=${20 * (page - 1)}", Fetch.DOCUMENT))
+            else -> getPopularMangaList(page)
         }
     }
 
@@ -77,7 +73,7 @@ abstract class BuonDua :
         val mangas = document.select(".blog > div").mapNotNull { element ->
             val link = element.selectFirst(".item-content .item-link") ?: return@mapNotNull null
             SManga.create().apply {
-                thumbnail_url = element.selectFirst("img")?.attr("abs:src")
+                thumbnailUrl = element.selectFirst("img")?.attr("abs:src")
                 title = link.text()
                 setUrlWithoutDomain(link.attr("abs:href"))
             }
@@ -90,7 +86,7 @@ abstract class BuonDua :
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host != baseUrlHost) return null
         val manga = SManga.create().apply { setUrlWithoutDomain(url.toString()) }
-        return fetchMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga.apply {
+        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga().apply {
             this.url = manga.url
             initialized = true
         }
@@ -99,13 +95,13 @@ abstract class BuonDua :
     // Details
     override fun getMangaUrl(manga: SManga): String = "$baseUrl${manga.url}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(parseMangaDetails(document), parseChapterList(document))
     }
 
@@ -139,9 +135,8 @@ abstract class BuonDua :
             }
         }.toString().trim()
 
-        genre = document.selectFirst(".article-tags")?.select(".tags > .tag")
-            ?.joinToString { it.text().substringAfter("#") }
-            ?.takeIf { it.isNotBlank() }
+        genres = document.selectFirst(".article-tags")?.select(".tags > .tag")
+            ?.map { it.text().substringAfter("#") }.orEmpty()
     }
 
     // Chapters
@@ -163,17 +158,17 @@ abstract class BuonDua :
                             ?: return@mapNotNull null,
                     )
                     name = "Page $page"
-                    chapter_number = page.toFloat()
-                    date_upload = dateUpload
+                    chapterNumber = page.toFloat()
+                    this.dateUpload = dateUpload
                 }
             }
         } else {
             listOf(
                 SChapter.create().apply {
-                    chapter_number = 0F
+                    chapterNumber = 0F
                     setUrlWithoutDomain(basePageUrl)
                     name = "Gallery"
-                    date_upload = dateUpload
+                    this.dateUpload = dateUpload
                 },
             )
         }
@@ -184,8 +179,8 @@ abstract class BuonDua :
     // Related
     override val supportsRelatedMangas get() = true
 
-    override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> {
-        val response = client.get(getMangaUrl(manga))
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> {
+        val response = client.get(getMangaUrl(manga), Fetch.DOCUMENT)
         return parseMangasPage(response).mangas
     }
 
@@ -193,7 +188,7 @@ abstract class BuonDua :
     private val pageListSelector = ".article-fulltext img"
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         return if (preferences.splitPages) {
             pageListParse(document)
         } else {
@@ -218,7 +213,7 @@ abstract class BuonDua :
                             val pageUrl = basePageUrl.toHttpUrl().newBuilder()
                                 .setQueryParameter("page", page.toString())
                                 .build()
-                            client.get(pageUrl).asJsoup()
+                            client.get(pageUrl, Fetch.DOCUMENT).asJsoup()
                         }
                     }
                     doc.select(pageListSelector).map { imgEl ->

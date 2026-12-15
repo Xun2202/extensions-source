@@ -4,23 +4,21 @@ import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
-import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import keiyoushi.annotation.Source
-import keiyoushi.lib.randomua.addRandomUAPreference
-import keiyoushi.lib.randomua.setRandomUserAgent
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.source.model.UpdateStrategy
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import kotlinx.serialization.json.JsonElement
-import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -148,24 +146,21 @@ abstract class ProjectSuki :
     private val preferences by lazy { ProjectSukiPreferences(sharedPreferences) }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        screen.addRandomUAPreference()
         with(preferences) { screen.configure() }
     }
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(2, 1.seconds)
 
-    override fun Headers.Builder.configureHeaders(): Headers.Builder = setRandomUserAgent()
-
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = homepageUrl.newBuilder()
             .addPathSegment("browse")
             .addPathSegment((page - 1).toString())
             .build()
 
-        return searchMangaParse(client.get(url).asJsoup())
+        return searchMangaParse(client.get(url, Fetch.DOCUMENT).asJsoup())
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = searchMangaParse(client.get(homepageUrl).asJsoup(), overrideHasNextPage = false)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = searchMangaParse(client.get(homepageUrl, Fetch.DOCUMENT).asJsoup(), overrideHasNextPage = false)
 
     private inline fun <reified T> HttpUrl.Builder.applyPSFilter(
         from: FilterList,
@@ -189,7 +184,7 @@ abstract class ProjectSuki :
             val rawSManga = SManga.create().apply {
                 this.url = bookid.bookIDToURL().rawRelative ?: reportErrorToUser { "Could not create relative url for bookID: $bookid" }
             }
-            val manga = fetchMangaUpdate(rawSManga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+            val manga = getMangaUpdate(rawSManga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
 
             return MangasPage(listOf(manga), hasNextPage = false)
         }
@@ -203,7 +198,7 @@ abstract class ProjectSuki :
                 .encodedQuery(urlQuery)
                 .build()
 
-            return searchMangaParse(client.get(searchUrl).asJsoup(), overrideHasNextPage = false)
+            return searchMangaParse(client.get(searchUrl, Fetch.DOCUMENT).asJsoup(), overrideHasNextPage = false)
         }
 
         return MangasPage(emptyList(), hasNextPage = false)
@@ -230,7 +225,7 @@ abstract class ProjectSuki :
                     .applyPSFilter<ProjectSukiFilters.Artist>(from = filters)
                     .build()
 
-                searchMangaParse(client.get(url).asJsoup())
+                searchMangaParse(client.get(url, Fetch.DOCUMENT).asJsoup())
             }
         }
     }
@@ -251,7 +246,7 @@ abstract class ProjectSuki :
             SManga.create().apply {
                 this.url = book.bookUrl.rawRelative ?: reportErrorToUser { "Could not relativize ${book.bookUrl}" }
                 this.title = book.rawTitle
-                this.thumbnail_url = book.thumbnail.toUri().toASCIIString()
+                this.thumbnailUrl = book.thumbnail.toUri().toASCIIString()
             }
         }
 
@@ -261,13 +256,13 @@ abstract class ProjectSuki :
         )
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document: Document = client.get(getMangaUrl(manga)).asJsoup()
+        val document: Document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val extractor = DataExtractor(document)
 
         return SMangaUpdate(
@@ -281,16 +276,16 @@ abstract class ProjectSuki :
 
         return manga.apply {
             title = data.book.rawTitle
-            thumbnail_url = data.book.thumbnail.toUri().toASCIIString()
+            thumbnailUrl = data.book.thumbnail.toUri().toASCIIString()
 
             author = data.details[DataExtractor.BookDetail.Author]?.detailData
             artist = data.details[DataExtractor.BookDetail.Artist]?.detailData
             status = when (data.details[DataExtractor.BookDetail.Status]?.detailData?.lowercase(Locale.US)) {
-                "ongoing" -> SManga.ONGOING
-                "completed" -> SManga.COMPLETED
-                "hiatus" -> SManga.ON_HIATUS
-                "cancelled" -> SManga.CANCELLED
-                else -> SManga.UNKNOWN
+                "ongoing" -> SManga.Status.ONGOING
+                "completed" -> SManga.Status.COMPLETED
+                "hiatus" -> SManga.Status.ON_HIATUS
+                "cancelled" -> SManga.Status.CANCELLED
+                else -> SManga.Status.UNKNOWN
             }
 
             description = buildString {
@@ -323,12 +318,13 @@ abstract class ProjectSuki :
                 }
             }
 
-            update_strategy = when (status) {
-                SManga.CANCELLED, SManga.COMPLETED, SManga.PUBLISHING_FINISHED -> UpdateStrategy.ONLY_FETCH_ONCE
+            updateStrategy = when (status) {
+                SManga.Status.CANCELLED, SManga.Status.COMPLETED, SManga.Status.PUBLISHING_FINISHED -> UpdateStrategy.ONLY_FETCH_ONCE
                 else -> UpdateStrategy.ALWAYS_UPDATE
             }
 
-            genre = data.details[DataExtractor.BookDetail.Genre]!!.detailData
+            genres = data.details[DataExtractor.BookDetail.Genre]!!.detailData
+                .split(",").map { it.trim() }.filter { it.isNotEmpty() }
         }
     }
 
@@ -354,9 +350,9 @@ abstract class ProjectSuki :
                 SChapter.create().apply {
                     url = bookChapter.chapterUrl.rawRelative ?: reportErrorToUser { "Could not relativize ${bookChapter.chapterUrl}" }
                     name = bookChapter.chapterTitle
-                    date_upload = bookChapter.chapterDateAdded
-                    scanlator = """${bookChapter.chapterGroup} | ${bookChapter.chapterLanguage.replaceFirstChar(Char::uppercaseChar)}"""
-                    chapter_number = bookChapter.chapterNumber!!.let { (main, sub) ->
+                    dateUpload = bookChapter.chapterDateAdded
+                    scanlators = listOf("""${bookChapter.chapterGroup} | ${bookChapter.chapterLanguage.replaceFirstChar(Char::uppercaseChar)}""")
+                    chapterNumber = bookChapter.chapterNumber!!.let { (main, sub) ->
                         if (sub == 0u) return@let main.toFloat()
 
                         val subD = sub.toDouble()

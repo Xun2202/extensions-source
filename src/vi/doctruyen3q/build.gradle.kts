@@ -6,15 +6,14 @@ plugins {
 
 keiyoushi {
     name = "DocTruyen3Q"
-    versionCode = 31
+    versionCode = 34
     contentWarning = ContentWarning.MIXED
-    libVersion = "1.6"
     theme = "wpcomics"
 
     source {
         lang = "vi"
         baseUrl {
-            custom("https://doctruyen3qhub.fit")
+            custom("https://doctruyen3qhub.co")
         }
     }
 }

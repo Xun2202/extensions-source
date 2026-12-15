@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "MangaToon (Limited)"
-    versionCode = 1
+    versionCode = 4
     contentWarning = ContentWarning.SAFE
-    libVersion = "1.6"
 
     listOf("zh", "en", "id", "vi", "es", "th", "fr", "pt-BR").forEach {
         source {

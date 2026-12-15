@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "Komiku.com"
-    versionCode = 36
+    versionCode = 38
     contentWarning = ContentWarning.SAFE
-    libVersion = "1.6"
 
     source {
         lang = "id"

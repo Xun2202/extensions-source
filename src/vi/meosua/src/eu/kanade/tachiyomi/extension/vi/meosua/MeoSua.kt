@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.vi.meosua
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -35,20 +36,20 @@ abstract class MeoSua : KeiSource() {
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$baseUrl/xem-nhieu-nhat/".toHttpUrl().newBuilder()
             .addQueryParameter("trang", page.toString())
             .build()
-        return parseMangaList(client.get(url))
+        return parseMangaList(client.get(url, Fetch.DOCUMENT))
     }
 
     // ============================== Latest ================================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = "$baseUrl/truyen-moi-cap-nhat/".toHttpUrl().newBuilder()
             .addQueryParameter("trang", page.toString())
             .build()
-        return parseMangaList(client.get(url))
+        return parseMangaList(client.get(url, Fetch.DOCUMENT))
     }
 
     // ============================== Search ================================
@@ -58,7 +59,7 @@ abstract class MeoSua : KeiSource() {
             val url = "$baseUrl/".toHttpUrl().newBuilder()
                 .addQueryParameter("s", query)
                 .build()
-            return parseSearchManga(client.get(url))
+            return parseSearchManga(client.get(url, Fetch.DOCUMENT))
         }
 
         val genrePath = filters.firstInstanceOrNull<GenreFilter>()?.selectedPath()
@@ -66,10 +67,10 @@ abstract class MeoSua : KeiSource() {
             val url = "$baseUrl$genrePath".toHttpUrl().newBuilder()
                 .addQueryParameter("trang", page.toString())
                 .build()
-            return parseMangaList(client.get(url))
+            return parseMangaList(client.get(url, Fetch.DOCUMENT))
         }
 
-        return getLatestUpdates(page)
+        return getLatestMangaList(page)
     }
 
     private fun parseSearchManga(response: Response): MangasPage {
@@ -97,7 +98,7 @@ abstract class MeoSua : KeiSource() {
         return SManga.create().apply {
             title = titleLink.text()
             setUrlWithoutDomain(mangaUrl)
-            thumbnail_url = element.selectFirst("img")?.let(::imageUrlFromElement)
+            thumbnailUrl = element.selectFirst("img")?.let(::imageUrlFromElement)
         }
     }
 
@@ -108,15 +109,14 @@ abstract class MeoSua : KeiSource() {
         title = document.selectFirst(
             "h2#category-title, section#single-block h2, #single-block h2.uk-margin-remove-top, h2.uk-margin-remove-top",
         )!!.text()
-        thumbnail_url = document.selectFirst(".single-thumb img")?.absUrl("src")
+        thumbnailUrl = document.selectFirst(".single-thumb img")?.absUrl("src")
         status = document.selectFirst(".tab-story [uk-icon=\"icon: file-edit\"]")
             ?.parent()
             ?.text()
             ?.let(::parseStatus)
-            ?: SManga.UNKNOWN
-        genre = document.select(".tab-story a[href*=\"/the-loai/\"]")
-            .joinToString { it.text() }
-            .ifEmpty { null }
+            ?: SManga.Status.UNKNOWN
+        genres = document.select(".tab-story a[href*=\"/the-loai/\"]")
+            .map { it.text() }
         description = document.selectFirst(".tab-story .hide-long-text p")
             ?.text()
             ?.ifEmpty {
@@ -131,7 +131,7 @@ abstract class MeoSua : KeiSource() {
         val detailUrl = if (url.pathSegments.firstOrNull() == "truyen") {
             url
         } else {
-            val chapterDocument = client.get(url).asJsoup()
+            val chapterDocument = client.get(url, Fetch.DOCUMENT).asJsoup()
             if (chapterDocument.selectFirst("#view-chapter") == null) return null
             chapterDocument.selectFirst("a[href*=\"/truyen/\"]")
                 ?.absUrl("href")
@@ -142,16 +142,16 @@ abstract class MeoSua : KeiSource() {
         val manga = SManga.create().apply {
             setUrlWithoutDomain("/truyen/$slug/")
         }
-        return fetchMangaUpdate(manga, emptyList(), true, false).manga
+        return getMangaUpdate(manga, emptyList(), true, false).manga()
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         return SMangaUpdate(
             manga = parseMangaDetails(document, manga),
@@ -180,7 +180,7 @@ abstract class MeoSua : KeiSource() {
             val pageUrl = getMangaUrl(manga).toHttpUrl().newBuilder()
                 .setQueryParameter("trang", page.toString())
                 .build()
-            val pageDocument = client.get(pageUrl).asJsoup()
+            val pageDocument = client.get(pageUrl, Fetch.DOCUMENT).asJsoup()
             allChapters += pageDocument
                 .select("#chapter-list-tab .chapter-item, .tab-story .chapter-list .chapter-item")
                 .mapNotNull(::chapterFromElement)
@@ -207,7 +207,7 @@ abstract class MeoSua : KeiSource() {
         return SChapter.create().apply {
             setUrlWithoutDomain(chapterUrl)
             name = if (isLocked) "🔒 $chapterName" else chapterName
-            date_upload = parseDate(chapterDate)
+            dateUpload = parseDate(chapterDate)
         }
     }
 
@@ -221,19 +221,19 @@ abstract class MeoSua : KeiSource() {
         }.getOrDefault(0L)
     }
 
-    private fun parseStatus(statusText: String): Int {
+    private fun parseStatus(statusText: String): SManga.Status {
         val normalizedStatus = statusText.lowercase()
         return when {
-            "trọn bộ" in normalizedStatus -> SManga.COMPLETED
-            "đang tiến hành" in normalizedStatus -> SManga.ONGOING
-            else -> SManga.UNKNOWN
+            "trọn bộ" in normalizedStatus -> SManga.Status.COMPLETED
+            "đang tiến hành" in normalizedStatus -> SManga.Status.ONGOING
+            else -> SManga.Status.UNKNOWN
         }
     }
 
     // ============================== Pages =================================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
 
         if (document.selectFirst("#view-chapter .lock-card, #view-chapter #unlock-chapter, #view-chapter #xu-lock") != null) {
             throw Exception(lockedChapterMessage)
@@ -260,7 +260,7 @@ abstract class MeoSua : KeiSource() {
 
     override val supportsFilterFetching get() = true
 
-    override suspend fun fetchFilterData(): JsonElement = client.get("$baseUrl/the-loai/").asJsoup()
+    override suspend fun fetchFilterData(): JsonElement = client.get("$baseUrl/the-loai/", Fetch.DOCUMENT).asJsoup()
         .select("a.uk-button[href*=\"/the-loai/\"]:not(.uk-disabled)")
         .map { link ->
             GenreOption(
@@ -281,8 +281,8 @@ abstract class MeoSua : KeiSource() {
 
     override val supportsRelatedMangas get() = true
 
-    override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> {
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val relatedSlider = document.select("h3")
             .firstOrNull { it.text().equals("Truyện khác của nhóm", ignoreCase = true) }
             ?.nextElementSibling()
@@ -296,7 +296,7 @@ abstract class MeoSua : KeiSource() {
             SManga.create().apply {
                 setUrlWithoutDomain(link.absUrl("href"))
                 this.title = title
-                thumbnail_url = link.selectFirst("img")?.let(::imageUrlFromElement)
+                thumbnailUrl = link.selectFirst("img")?.let(::imageUrlFromElement)
             }
         }.distinctBy { it.url }
     }

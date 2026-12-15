@@ -2,14 +2,15 @@ package eu.kanade.tachiyomi.extension.en.onlythebesthentai
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonElement
@@ -42,14 +43,14 @@ abstract class OnlyTheBestHentai : KeiSource() {
 
     // ============================= Popular / Latest ===========================
 
-    override suspend fun getPopularManga(page: Int): MangasPage = parseMangaList("$baseUrl/${if (page > 1) "page/$page/" else ""}")
+    override suspend fun getPopularMangaList(page: Int): MangasPage = parseMangaList("$baseUrl/${if (page > 1) "page/$page/" else ""}")
 
     override val supportsLatest = false
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     private suspend fun parseMangaList(url: String): MangasPage {
-        val doc = client.get(url).asJsoup()
+        val doc = client.get(url, Fetch.DOCUMENT).asJsoup()
         val mangas = doc.select("article.post").map(::elementToManga)
         return MangasPage(mangas, doc.selectFirst("a.next.page-numbers") != null)
     }
@@ -58,7 +59,7 @@ abstract class OnlyTheBestHentai : KeiSource() {
         val a = el.selectFirst(".blog-entry-title a, .entry-title a")!!
         setUrlWithoutDomain(a.absUrl("href"))
         title = a.text().replace(TITLE_CLEANUP_REGEX, "").trim()
-        thumbnail_url = el.selectFirst(".nv-post-thumbnail-wrap img")?.attr("abs:src")
+        thumbnailUrl = el.selectFirst(".nv-post-thumbnail-wrap img")?.attr("abs:src")
     }
 
     // =============================== Search ==================================
@@ -81,25 +82,25 @@ abstract class OnlyTheBestHentai : KeiSource() {
 
     // ======================== Manga Details / Chapters ========================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val doc = client.get(getMangaUrl(manga)).asJsoup()
+        val doc = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         val details = SManga.create().apply {
             title = doc.selectFirst("h1.manga-title")!!.text()
-            thumbnail_url = doc.selectFirst(".manga-box .manga-img img")?.attr("abs:src")
-            genre = doc.select(
+            thumbnailUrl = doc.selectFirst(".manga-box .manga-img img")?.attr("abs:src")
+            genres = doc.select(
                 ".manga-tags-container:has(.manga-tags-label:containsOwn(Tags)) .tag-button",
-            ).joinToString { el: Element -> el.text() }
+            ).map { el: Element -> el.text() }
             author = doc.select(
                 ".manga-tags-container:has(.manga-tags-label:containsOwn(Artist)) .tag-button",
             ).joinToString { el: Element -> el.text() }
             description = buildDescription(doc)
-            status = SManga.COMPLETED
+            status = SManga.Status.COMPLETED
         }
 
         val pageCount = doc.select(".manga-tags-container").firstNotNullOfOrNull { container: Element ->
@@ -112,8 +113,8 @@ abstract class OnlyTheBestHentai : KeiSource() {
         val chapter = SChapter.create().apply {
             setUrlWithoutDomain(doc.location())
             name = if (pageCount != null) "Chapter [$pageCount pages]" else "Chapter"
-            chapter_number = 1f
-            date_upload = Instant.tryParse(doc.selectFirst("meta[property=article:published_time]")?.attr("content"))
+            chapterNumber = 1f
+            dateUpload = Instant.tryParse(doc.selectFirst("meta[property=article:published_time]")?.attr("content"))
         }
 
         return SMangaUpdate(details, listOf(chapter))
@@ -144,7 +145,7 @@ abstract class OnlyTheBestHentai : KeiSource() {
 
     // ============================== Page List ================================
 
-    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter)).asJsoup()
+    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         .select(".manga-gallery-wrapper figure.wp-block-image img")
         .mapIndexed { i: Int, img: Element -> Page(i, imageUrl = bestImageUrl(img)) }
 
@@ -187,7 +188,7 @@ abstract class OnlyTheBestHentai : KeiSource() {
         var totalPages = 1
 
         do {
-            val response = client.get("$baseUrl/wp-json/wp/v2/$restPath?per_page=100&page=$page")
+            val response = client.get("$baseUrl/wp-json/wp/v2/$restPath?per_page=100&page=$page", Fetch.XHR)
             if (page == 1) {
                 totalPages = response.header("X-WP-TotalPages")?.toIntOrNull() ?: 1
             }

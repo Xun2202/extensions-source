@@ -3,15 +3,16 @@ package eu.kanade.tachiyomi.extension.ru.nudemoon
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.addCookie
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -38,14 +39,14 @@ abstract class Nudemoon : KeiSource() {
     override fun OkHttpClient.Builder.configureClient() = addCookie { listOf("NMfYa" to "1", "nm_mobile" to "1", "Domain" to domain) }
 
     // ============================== Popular ===============================
-    override suspend fun getPopularManga(page: Int): MangasPage = makeRequest("views", page)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = makeRequest("views", page)
 
     // ============================== Latest ===============================
-    override suspend fun getLatestUpdates(page: Int): MangasPage = makeRequest("date", page)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = makeRequest("date", page)
 
     // ============================== Common function ===============================
     private suspend fun makeRequest(sort: String, page: Int): MangasPage {
-        val response = client.get("$baseUrl/all_manga?$sort&rowstart=${30 * (page - 1)}").asJsoup()
+        val response = client.get("$baseUrl/all_manga?$sort&rowstart=${30 * (page - 1)}", Fetch.DOCUMENT).asJsoup()
 
         return searchMangaParse(response)
     }
@@ -75,7 +76,7 @@ abstract class Nudemoon : KeiSource() {
             }
         }.build()
 
-        val response = client.get(url, ensureSuccess = false).use { response ->
+        val response = client.get(url, Fetch.DOCUMENT, ensureSuccess = false).use { response ->
             if (!response.isSuccessful) {
                 if (response.code == 404 && query.isNotBlank() && !isUserAuthenticated) {
                     throw Exception("Поиск доступен только для авторизованных пользователей")
@@ -93,7 +94,7 @@ abstract class Nudemoon : KeiSource() {
             title = it.text().substringBefore(" / ").substringBefore(" №")
             url = it.absUrl("href").toHttpUrl().encodedPath
         } ?: return null
-        thumbnail_url = element.selectFirst("a img")?.absUrl("src")
+        thumbnailUrl = element.selectFirst("a img")?.absUrl("src")
     }
 
     private fun searchMangaParse(document: Document): MangasPage {
@@ -114,20 +115,20 @@ abstract class Nudemoon : KeiSource() {
             val tmpManga = SManga.create().apply {
                 this.url = "/$firstSegment"
             }
-            return getMangaUpdate(tmpManga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+            return getMangaUpdate(tmpManga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
         }
         return null
     }
 
     // ============================== Manga ======================================
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val mangaUrl = manga.url
-        val response = client.get(getMangaUrl(manga)).asJsoup()
+        val response = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         val newManga = mangaDetailsParse(response, mangaUrl)
         val newChapters = if (fetchChapters) {
@@ -144,9 +145,9 @@ abstract class Nudemoon : KeiSource() {
         url = mangaUrl
         title = document.selectFirst("h1")?.text()?.substringBefore(" / ")?.substringBefore(" №")!!
         author = infoElement?.selectFirst("a[href*=mangaka]")?.text()
-        genre = infoElement?.select("div.tag-links a")?.joinToString { it.text() }
+        genres = infoElement?.select("div.tag-links a")?.map { it.text() }.orEmpty()
         description = document.selectFirst(".description")?.text()
-        thumbnail_url = document.selectFirst("meta[property=og:image]")?.absUrl("content")
+        thumbnailUrl = document.selectFirst("meta[property=og:image]")?.absUrl("content")
     }
 
     // ============================== Chapters ======================================
@@ -158,20 +159,20 @@ abstract class Nudemoon : KeiSource() {
         var pageListLink = allChaptersButton.absUrl("href")
 
         while (true) {
-            val data = client.get(pageListLink).asJsoup()
+            val data = client.get(pageListLink, Fetch.DOCUMENT).asJsoup()
             val pageChapters = data.select(MANGA_SELECTOR).mapNotNull { element ->
                 SChapter.create().apply {
                     val nameAndUrl = element.selectFirst("tr[valign=top] a:has(h2)")
                     name = nameAndUrl?.selectFirst("h2")?.text() ?: return@mapNotNull null
                     url = nameAndUrl.absUrl("href").toHttpUrl().encodedPath
                     val informBlock = element.selectFirst("tr[valign=top] td[align=left]")
-                    scanlator = informBlock?.selectFirst("a[href*=perevod]")?.text()
+                    scanlators = listOfNotNull(informBlock?.selectFirst("a[href*=perevod]")?.text())
 
-                    date_upload = informBlock?.selectFirst("span.small2")?.text()?.let { text ->
+                    dateUpload = informBlock?.selectFirst("span.small2")?.text()?.let { text ->
                         dateFormat.tryParseDate(DATE_REGEX.find(text)?.value)
                     } ?: 0L
 
-                    chapter_number = name.substringAfter("№").substringBefore(" ").replace("-", ".").toFloatOrNull() ?: -1f
+                    chapterNumber = name.substringAfter("№").substringBefore(" ").replace("-", ".").toFloatOrNull() ?: -1f
                 }
             }
             chapters.addAll(pageChapters)
@@ -191,16 +192,16 @@ abstract class Nudemoon : KeiSource() {
         val chapterName = document.selectFirst("table td.bg_style1 h1")?.text()?.substringAfter("/")?.trim()
         name = "Сингл $chapterName"
         url = mangaUrl
-        scanlator = document.selectFirst("table.news_pic2 a[href*=perevod]")?.text()
-        date_upload = document.selectFirst("td:has(img[src*=time]) span.small2")?.text()?.let { text ->
+        scanlators = listOfNotNull(document.selectFirst("table.news_pic2 a[href*=perevod]")?.text())
+        dateUpload = document.selectFirst("td:has(img[src*=time]) span.small2")?.text()?.let { text ->
             dateFormat.tryParseDate(DATE_REGEX.find(text)?.value)
         } ?: 0L
-        chapter_number = 0F
+        chapterNumber = 0F
     }
 
     // ============================== Pages ======================================
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val pages = document.select("""img[title~=.+][loading="lazy"]""").mapIndexed { index, img ->
             Page(index, imageUrl = img.absUrl("data-src"))
         }
@@ -214,7 +215,7 @@ abstract class Nudemoon : KeiSource() {
     override val supportsFilterFetching = true
 
     override suspend fun fetchFilterData(): JsonElement {
-        val data = client.get("$baseUrl/tags/").asJsoup()
+        val data = client.get("$baseUrl/tags/", Fetch.DOCUMENT).asJsoup()
         return data.select("input[name*=tag]").map { it.attr("value").trim() }.toJsonElement()
     }
 

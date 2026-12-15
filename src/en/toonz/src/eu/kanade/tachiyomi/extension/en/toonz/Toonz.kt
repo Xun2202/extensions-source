@@ -3,15 +3,16 @@ package eu.kanade.tachiyomi.extension.en.toonz
 import android.webkit.CookieManager
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.attrOrNull
 import keiyoushi.utils.extractNextJs
@@ -19,8 +20,6 @@ import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getString
 import keiyoushi.utils.getStringOrNull
 import keiyoushi.utils.parseAs
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -34,7 +33,6 @@ import kotlin.time.Duration.Companion.seconds
 
 @Source
 abstract class Toonz : KeiSource() {
-
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 2, period = 1.seconds)
         .addNetworkInterceptor { chain ->
             val request = chain.request()
@@ -54,9 +52,20 @@ abstract class Toonz : KeiSource() {
 
     private val isToonx get() = name == "Toonx"
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getMangaList(listingUrl("comics", "popular", page), page)
+    private val isLewdManhwa get() = name == "LewdManhwa"
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getMangaList(listingUrl("comics", "latest", page), page)
+    private val catalogPath get() = if (isLewdManhwa) "webtoons" else "comics"
+
+    private val types
+        get() = when {
+            isToonx -> TOONX_TYPES
+            isLewdManhwa -> LEWDMANHWA_TYPES
+            else -> TOONZ_TYPES
+        }
+
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getMangaList(listingUrl(catalogPath, "popular", page), page)
+
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getMangaList(listingUrl(catalogPath, "latest", page), page)
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         if (query.isNotBlank()) {
@@ -75,66 +84,59 @@ abstract class Toonz : KeiSource() {
             return getMangaList(listingUrl("genre/$genre", sort, page), page)
         }
 
-        val catalog = filters.firstInstanceOrNull<CatalogFilter>()?.getValue() ?: "comics"
+        val catalog = filters.firstInstanceOrNull<CatalogFilter>()?.getValue() ?: catalogPath
         return getMangaList(listingUrl(catalog, sort, page), page)
     }
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host != baseUrl.toHttpUrl().host) return null
         val type = url.pathSegments.firstOrNull() ?: return null
-        if (type !in (if (isToonx) TOONX_TYPES else TOONZ_TYPES)) return null
+        if (type !in types) return null
         val slug = url.pathSegments.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: return null
         val manga = SManga.create().apply {
             this.url = mangaPath(type, slug)
         }
-        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val comicId = manga.memo.getStringOrNull("comicId")
-        if (comicId != null) {
-            val (updatedManga, updatedChapters) = coroutineScope {
-                val mangaDeferred = async { if (fetchDetails) fetchMangaDetails(manga) else manga }
-                val chaptersDeferred = async { if (fetchChapters) fetchChapters(manga, comicId) else chapters }
-                mangaDeferred.await() to chaptersDeferred.await()
-            }
-            return SMangaUpdate(updatedManga, updatedChapters)
-        }
+        val resolved = if (comicId == null) fetchMangaDetails(manga) else null
 
-        val updatedManga = fetchMangaDetails(manga)
-        val resolvedComicId = updatedManga.memo.getString("comicId")
-        val updatedChapters = if (fetchChapters) {
-            fetchChapters(manga, resolvedComicId)
-        } else {
-            chapters
-        }
-
-        return SMangaUpdate(updatedManga, updatedChapters)
+        return SMangaUpdate(
+            manga = { resolved ?: if (fetchDetails) fetchMangaDetails(manga) else manga },
+            chapters = {
+                if (fetchChapters) fetchChapters(manga, comicId ?: resolved!!.memo.getString("comicId")) else chapters
+            },
+        )
     }
 
     private suspend fun fetchMangaDetails(manga: SManga): SManga {
         val mangaUrl = getMangaUrl(manga)
-        val document = client.get(mangaUrl).asJsoup()
+        val document = client.get(mangaUrl, Fetch.DOCUMENT).asJsoup()
         val comicId = manga.memo.getStringOrNull("comicId") ?: document.select("script").firstNotNullOfOrNull { script ->
             COMIC_ID_REGEX.find(script.data())?.groupValues?.get(1)
         } ?: throw Exception("Could not find comic ID for ${manga.title}")
 
         return manga.apply {
             title = document.selectFirst("h1")?.text() ?: title
-            thumbnail_url = document.selectFirst("img[data-cover]")?.absUrl("src")
+            thumbnailUrl = document.selectFirst("img[data-cover]")?.absUrl("src")
                 ?: document.selectFirst("div.group img[src]")?.absUrl("src")
-                ?: thumbnail_url
+                ?: thumbnailUrl
             description = document.selectFirst("div.prose")?.text()
                 ?: document.selectFirst("meta[name=description]")?.attr("content")?.trim()
             author = document.select("a[href^=/author/]").joinToString { it.text() }.takeIf { it.isNotBlank() }
             artist = author
-            genre = document.select("a[href^=/genre/]").joinToString { it.text() }.takeIf { it.isNotBlank() }
-            status = parseStatus(document.selectFirst("dt:contains(Status) + dd")?.text())
+            genres = document.select("a[href^=/genre/]").map { it.text() }
+            status = parseStatus(
+                document.selectFirst("dt:contains(Status) + dd")?.text()
+                    ?: document.selectFirst("span[data-slot=badge]:has(> svg.lucide-clock)")?.text(),
+            )
             memo = buildJsonObject {
                 put("comicId", comicId)
             }
@@ -142,7 +144,7 @@ abstract class Toonz : KeiSource() {
     }
 
     private suspend fun fetchChapters(manga: SManga, comicId: String): List<SChapter> {
-        val chaptersResponse = client.get("$baseUrl/api/comics/$comicId/chapters")
+        val chaptersResponse = client.get("$baseUrl/api/comics/$comicId/chapters", Fetch.XHR)
         val chapterListDto = chaptersResponse.parseAs<ChapterListDto>()
         return chapterListDto.chapters.map { it.toSChapter(manga.url) }
     }
@@ -156,7 +158,7 @@ abstract class Toonz : KeiSource() {
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val chapterUrl = getChapterUrl(chapter)
-        val images = client.get(chapterUrl, rscHeaders).extractNextJs<ChapterImagesDto>()?.images
+        val images = client.get(chapterUrl, rscHeaders, Fetch.XHR).extractNextJs<ChapterImagesDto>()?.images
             ?: return emptyList()
 
         return images.mapIndexed { index, image ->
@@ -167,7 +169,7 @@ abstract class Toonz : KeiSource() {
 
     override val supportsFilterFetching = true
 
-    override suspend fun fetchFilterData(): JsonElement = client.get("$baseUrl/api/genres").parseAs()
+    override suspend fun fetchFilterData(): JsonElement = client.get("$baseUrl/api/genres", Fetch.XHR).parseAs()
 
     override fun getFilterList(data: JsonElement?): FilterList {
         val genres = data?.parseAs<List<GenreDto>>()
@@ -178,7 +180,7 @@ abstract class Toonz : KeiSource() {
 
         return FilterList(
             listOfNotNull(
-                CatalogFilter().takeUnless { isToonx },
+                CatalogFilter().takeUnless { isToonx || isLewdManhwa },
                 SortFilter(),
                 Filter.Separator(),
                 GenreFilter(genreOptions),
@@ -193,13 +195,13 @@ abstract class Toonz : KeiSource() {
         .build()
 
     private suspend fun getMangaList(url: HttpUrl, page: Int): MangasPage {
-        val document = client.get(url).asDocument()
+        val document = client.get(url, Fetch.DOCUMENT).asDocument()
         val mangas = document.select("img[data-cover]").map { img ->
             SManga.create().apply {
                 val link = img.closest("a[href], :has(> a[href])")!!.selectFirst("a[href]")!!.absUrl("href").toHttpUrl()
                 this.url = mangaPath(link.pathSegments[0], link.pathSegments[1])
                 title = img.attrOrNull("alt")!!
-                thumbnail_url = img.absUrl("src")
+                thumbnailUrl = img.absUrl("src")
             }
         }
 
@@ -225,15 +227,16 @@ abstract class Toonz : KeiSource() {
         else -> "/$type/$slug"
     }
 
-    private fun parseStatus(status: String?): Int = when (status?.lowercase()) {
-        "ongoing" -> SManga.ONGOING
-        "completed" -> SManga.COMPLETED
-        else -> SManga.UNKNOWN
+    private fun parseStatus(status: String?): SManga.Status = when (status?.lowercase()) {
+        "ongoing" -> SManga.Status.ONGOING
+        "completed" -> SManga.Status.COMPLETED
+        else -> SManga.Status.UNKNOWN
     }
 
     companion object {
         private val TOONZ_TYPES = setOf("manhwa", "manhua", "manga", "western")
         private val TOONX_TYPES = setOf("comic", "adult")
+        private val LEWDMANHWA_TYPES = setOf("webtoon")
         private val COMIC_ID_REGEX = Regex("""comicId[^:]*:(\d+)""")
     }
 }

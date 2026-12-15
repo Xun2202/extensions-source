@@ -2,15 +2,16 @@ package eu.kanade.tachiyomi.extension.ar.teamx
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonElement
@@ -46,7 +47,7 @@ abstract class TeamX : KeiSource() {
             SManga.create().apply {
                 title = element.selectFirst("a")!!.attr("title")
                 setUrlWithoutDomain(element.selectFirst("a")!!.absUrl("href"))
-                thumbnail_url = element.selectFirst("img")?.let {
+                thumbnailUrl = element.selectFirst("img")?.let {
                     it.absUrl("data-src").ifEmpty { it.absUrl("src") }
                 }
             }
@@ -57,15 +58,15 @@ abstract class TeamX : KeiSource() {
         return MangasPage(entries, hasNextPage)
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val response = client.get("$baseUrl/series/${page.pageNumber()}")
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val response = client.get("$baseUrl/series/${page.pageNumber()}", Fetch.DOCUMENT)
         return parsePopularManga(response)
     }
 
     // ============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val document = client.get("$baseUrl${page.pageNumber()}").asJsoup()
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        val document = client.get("$baseUrl${page.pageNumber()}", Fetch.DOCUMENT).asJsoup()
 
         val mangaList = document.select("div.last-chapter div.box")
             .mapNotNull { element ->
@@ -74,7 +75,7 @@ abstract class TeamX : KeiSource() {
                     title = linkElement.selectFirst("h3")!!.text()
 
                     setUrlWithoutDomain(linkElement.absUrl("href"))
-                    thumbnail_url = element.selectFirst("div.imgu img")
+                    thumbnailUrl = element.selectFirst("div.imgu img")
                         ?.absUrl("src")
                         ?.replace(thumbnailSuffix, "")
                 }
@@ -89,28 +90,30 @@ abstract class TeamX : KeiSource() {
         if (query.isNotEmpty()) {
             val url = "$baseUrl/search".toHttpUrl().newBuilder()
                 .addQueryParameter("keyword", query)
+                .apply { if (page > 1) addQueryParameter("page", page.toString()) }
                 .build()
 
-            val document = client.get(url).asJsoup()
+            val document = client.get(url, Fetch.DOCUMENT).asJsoup()
             val mangas = document.select("div.tx-grid a.tx-card").map { element ->
                 SManga.create().apply {
                     title = element.selectFirst("h3")!!.text()
-                    thumbnail_url = element.selectFirst("img")?.absUrl("src")
+                    thumbnailUrl = element.selectFirst("img")?.absUrl("src")
                         ?.replace(thumbnailSuffix, "")
                     setUrlWithoutDomain(element.absUrl("href"))
                 }
             }
 
-            return MangasPage(mangas, false)
+            return MangasPage(mangas, document.selectFirst(".tx-pager > a.tx-pager-btn:last-child") != null)
         }
 
         val url = "$baseUrl/series".toHttpUrl().newBuilder().apply {
+            addQueryParameter("page", page.toString())
             filters.filterIsInstance<UrlPartFilter>().forEach {
                 it.addUrlParameter(this)
             }
         }.build()
 
-        return parsePopularManga(client.get(url))
+        return parsePopularManga(client.get(url, Fetch.DOCUMENT))
     }
 
     // ============================== Deeplinking =============================
@@ -120,7 +123,7 @@ abstract class TeamX : KeiSource() {
             val segment = url.pathSegments[1]
             val manga = SManga.create().apply { this.url = "/series/$segment" }
 
-            return fetchMangaUpdate(manga, emptyList(), true, false).manga.apply {
+            return getMangaUpdate(manga, emptyList(), true, false).manga().apply {
                 this.url = manga.url
                 initialized = true
             }
@@ -133,13 +136,13 @@ abstract class TeamX : KeiSource() {
 
     override fun getMangaUrl(manga: SManga): String = baseUrl + manga.url
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val response = client.get("$baseUrl${manga.url}")
+        val response = client.get("$baseUrl${manga.url}", Fetch.DOCUMENT)
         val document = response.asJsoup()
 
         return SMangaUpdate(
@@ -157,8 +160,8 @@ abstract class TeamX : KeiSource() {
         }
         description = desc
 
-        genre = document.select("div.review-author-info a").joinToString { it.text() }
-        thumbnail_url = document.selectFirst("div.text-right img")?.absUrl("src")
+        genres = document.select("div.review-author-info a").map { it.text() }
+        thumbnailUrl = document.selectFirst("div.text-right img")?.absUrl("src")
         status = document.selectFirst(".full-list-info > small:first-child:contains(الحالة) + small")
             ?.text().toStatus()
 
@@ -182,7 +185,7 @@ abstract class TeamX : KeiSource() {
 
         val remainingChapters = (2..lastPage).map { page ->
             async {
-                val response = client.get("$url?page=$page")
+                val response = client.get("$url?page=$page", Fetch.DOCUMENT)
                 parseChapterElements(response.asJsoup())
             }
         }.awaitAll()
@@ -207,7 +210,7 @@ abstract class TeamX : KeiSource() {
                 }
 
                 // data-date is Unix timestamp (seconds)
-                date_upload = element.attr("data-date")
+                dateUpload = element.attr("data-date")
                     .toLongOrNull()
                     ?.times(1000)
                     ?: 0L
@@ -222,7 +225,7 @@ abstract class TeamX : KeiSource() {
     override fun getChapterUrl(chapter: SChapter): String = baseUrl + chapter.url
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val response = client.get("$baseUrl${chapter.url}")
+        val response = client.get("$baseUrl${chapter.url}", Fetch.DOCUMENT)
         return response.asJsoup()
             .select("div.image_list canvas[data-src], div.image_list img[src]")
             .mapIndexed { i, element ->
@@ -239,7 +242,7 @@ abstract class TeamX : KeiSource() {
     override val supportsFilterFetching: Boolean get() = true
 
     override suspend fun fetchFilterData(): JsonElement {
-        val document = client.get("$baseUrl/series").asJsoup()
+        val document = client.get("$baseUrl/series", Fetch.DOCUMENT).asJsoup()
 
         fun parseOptions(selector: String): Options = document.select(selector).map { FilterOption(it.text(), it.attr("value")) }
 
@@ -266,9 +269,9 @@ abstract class TeamX : KeiSource() {
     // ============================= Utilities =============================
 
     private fun String?.toStatus() = when (this) {
-        "مستمرة", "قادم قريبًا" -> SManga.ONGOING // "coming soon"
-        "مكتمل" -> SManga.COMPLETED
-        "متوقف" -> SManga.ON_HIATUS
-        else -> SManga.UNKNOWN
+        "مستمرة", "قادم قريبًا" -> SManga.Status.ONGOING // "coming soon"
+        "مكتمل" -> SManga.Status.COMPLETED
+        "متوقف" -> SManga.Status.ON_HIATUS
+        else -> SManga.Status.UNKNOWN
     }
 }

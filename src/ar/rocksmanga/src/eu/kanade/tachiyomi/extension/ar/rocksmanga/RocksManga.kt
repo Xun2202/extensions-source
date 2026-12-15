@@ -2,14 +2,15 @@ package eu.kanade.tachiyomi.extension.ar.rocksmanga
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.extractNextJs
 import keiyoushi.utils.firstInstanceOrNull
@@ -32,9 +33,9 @@ abstract class RocksManga : KeiSource() {
 
     // ============================== Listings ==============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage = browse(page, sort = "most_viewed")
+    override suspend fun getPopularMangaList(page: Int): MangasPage = browse(page, sort = "most_viewed")
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = browse(page)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = browse(page)
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val genres = filters.firstInstanceOrNull<GenreFilter>()?.state.orEmpty()
@@ -71,7 +72,7 @@ abstract class RocksManga : KeiSource() {
             if (exclude.isNotEmpty()) addQueryParameter("genre_exclude", exclude.joinToString(","))
         }.build()
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select(".catalog-grid-compact .unit, main .unit").distinct().map { it.toSManga() }
         return MangasPage(mangas, document.selectFirst("li.page-item > a.page-link[rel=next]") != null)
     }
@@ -80,18 +81,18 @@ abstract class RocksManga : KeiSource() {
         val link = selectFirst(".info > a[href]")!!
         setUrlWithoutDomain(link.absUrl("href"))
         title = link.text()
-        thumbnail_url = selectFirst("img")?.absUrl("src")
+        thumbnailUrl = selectFirst("img")?.absUrl("src")
     }
 
     // ============================ Details & chapters ============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         val details = document.extractNextJs<DetailsDto> { it is JsonObject && "readHref" in it }!!.manga
         val chapterList = document.extractNextJs<ChapterListDto> { it is JsonObject && "mangaSlug" in it && "chapters" in it }!!
@@ -105,14 +106,14 @@ abstract class RocksManga : KeiSource() {
     // ================================= Pages =================================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         return document.extractNextJs<ReaderDto> { it is JsonObject && "chapter" in it && "manga" in it }!!
             .chapter.pages.mapIndexed { i, path -> Page(i, imageUrl = "$apiUrl$path") }
     }
 
     // ================================= Filters =================================
 
-    override suspend fun fetchFilterData(): JsonElement = client.get("$baseUrl/browse").asJsoup()
+    override suspend fun fetchFilterData(): JsonElement = client.get("$baseUrl/browse", Fetch.DOCUMENT).asJsoup()
         .extractNextJs<GenresDto> { it is JsonObject && "genres" in it && "filters" in it }!!
         .toJsonElement()
 

@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.ar.mangabab
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import kotlinx.serialization.json.JsonElement
@@ -19,12 +20,11 @@ import org.jsoup.nodes.Element
 
 @Source
 abstract class MangaBab : KeiSource() {
-
     // ============================== Popular ===============================
-    override suspend fun getPopularManga(page: Int): MangasPage = parseListing(client.get(listingUrl("11", page).toHttpUrl()).asJsoup())
+    override suspend fun getPopularMangaList(page: Int): MangasPage = parseListing(client.get(listingUrl("11", page).toHttpUrl(), Fetch.DOCUMENT).asJsoup())
 
     // =============================== Latest ===============================
-    override suspend fun getLatestUpdates(page: Int): MangasPage = parseListing(client.get(listingUrl("-1", page).toHttpUrl()).asJsoup())
+    override suspend fun getLatestMangaList(page: Int): MangasPage = parseListing(client.get(listingUrl("-1", page).toHttpUrl(), Fetch.DOCUMENT).asJsoup())
 
     // =============================== Search ===============================
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -38,7 +38,7 @@ abstract class MangaBab : KeiSource() {
                 statusFilter?.state?.filter { it.state }?.forEach { addQueryParameter("status", it.uriPart) }
             }
             .build()
-        return parseListing(client.get(url).asJsoup())
+        return parseListing(client.get(url, Fetch.DOCUMENT).asJsoup())
     }
 
     private fun listingUrl(sort: String, page: Int): String = "$baseUrl/search/manga".toHttpUrl().newBuilder()
@@ -65,38 +65,38 @@ abstract class MangaBab : KeiSource() {
         return SManga.create().apply {
             setUrlWithoutDomain(link)
             this.title = title
-            thumbnail_url = selectFirst("img[data-original]")?.attr("abs:data-original")
+            thumbnailUrl = selectFirst("img[data-original]")?.attr("abs:data-original")
                 ?: selectFirst("img[src]")?.attr("abs:src")
         }
     }
 
     // =============================== Details ==============================
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         return parseMangaDetails(document)
     }
 
     // ===================== Details + Chapters (update) ====================
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(parseMangaDetails(document), parseChapterList(document))
     }
 
     private fun parseMangaDetails(document: Document): SManga = SManga.create().apply {
         title = document.selectFirst("h1.font-haffer, h1")!!.text()
-        thumbnail_url = document.selectFirst("img[src*='mangaonl.com'], img[src*='covers/']")
+        thumbnailUrl = document.selectFirst("img[src*='mangaonl.com'], img[src*='covers/']")
             ?.attr("abs:src")
             ?: document.selectFirst("meta[property='og:image']")?.attr("content")
         status = document.selectFirst("p:contains(الحالة)")?.selectFirst("span[class]")?.text()
             .parseStatus()
         author = document.selectFirst("p:contains(المؤلف)")?.selectFirst("span[class]")?.text()
             ?.trim()?.ifBlank { null }
-        genre = document.select("a[href*='genre=']").joinToString { it.text().trim() }
+        genres = document.select("a[href*='genre=']").map { it.text() }
         description = document.selectFirst(
             "article[class*='bg-background-detail'], .description, .synopsis, .about",
         )?.text()
@@ -104,11 +104,11 @@ abstract class MangaBab : KeiSource() {
     }
 
     private fun String?.parseStatus() = when {
-        this == null -> SManga.UNKNOWN
-        contains("مستمر", ignoreCase = true) -> SManga.ONGOING
-        contains("مكتمل", ignoreCase = true) || contains("النهاية", ignoreCase = true) -> SManga.COMPLETED
-        contains("متوقف", ignoreCase = true) -> SManga.ON_HIATUS
-        else -> SManga.UNKNOWN
+        this == null -> SManga.Status.UNKNOWN
+        contains("مستمر", ignoreCase = true) -> SManga.Status.ONGOING
+        contains("مكتمل", ignoreCase = true) || contains("النهاية", ignoreCase = true) -> SManga.Status.COMPLETED
+        contains("متوقف", ignoreCase = true) -> SManga.Status.ON_HIATUS
+        else -> SManga.Status.UNKNOWN
     }
 
     // ============================== Chapters ==============================
@@ -126,13 +126,13 @@ abstract class MangaBab : KeiSource() {
             name = selectFirst(".font-semibold")?.text()
                 ?: selectFirst("p")?.text()
                 ?: url.substringAfterLast("/")
-            date_upload = selectFirst(".text-lightgray")?.text().parseRelativeDate()
+            dateUpload = selectFirst(".text-lightgray")?.text().parseRelativeDate()
         }
     }
 
     // =============================== Pages ================================
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter).toHttpUrl()).asJsoup()
+        val document = client.get(getChapterUrl(chapter).toHttpUrl(), Fetch.DOCUMENT).asJsoup()
         return document.select("img[alt^='Page'], img[src*='mangaonl.com']")
             .mapIndexedNotNull { index, item ->
                 val imageUrl = item.attr("abs:src").ifBlank { item.attr("abs:data-original") }

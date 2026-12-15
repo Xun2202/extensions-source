@@ -4,14 +4,15 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.getPreferencesLazy
@@ -36,19 +37,19 @@ abstract class Piccoma :
 
     override fun OkHttpClient.Builder.configureClient() = addInterceptor(ImageInterceptor())
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getRanking("K/P/0")
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getRanking("K/P/0")
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val requestUrl = "$baseUrl/web/weekday/product/list".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
             .build()
 
-        val document = client.get(requestUrl).asJsoup()
+        val document = client.get(requestUrl, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("li a:has(div.PCOM-prdList_info)").map {
             SManga.create().apply {
                 url = it.absUrl("href").toHttpUrl().pathSegments.last()
                 title = it.selectFirst(".PCOM-prdList_title span")!!.text()
-                thumbnail_url = it.selectFirst("img")?.absUrl("src")?.toCoverUrl()
+                thumbnailUrl = it.selectFirst("img")?.absUrl("src")?.toCoverUrl()
             }
         }
         val hasNextPage = document.selectFirst("#js_nextPage") != null
@@ -64,7 +65,7 @@ abstract class Piccoma :
                 .addQueryParameter("tab_type", "T")
                 .build()
 
-            val result = client.get(url, xHeaders).parseAs<SearchResponseDto>()
+            val result = client.get(url, xHeaders, Fetch.XHR).parseAs<SearchResponseDto>()
             val mangas = result.data.products
                 .filter { it.isAudio != 1 && it.isAnime != 1 }
                 .map { it.toSManga() }
@@ -77,59 +78,56 @@ abstract class Piccoma :
     }
 
     private suspend fun getRanking(path: String): MangasPage {
-        val document = client.get("$baseUrl/web/ranking/$path").asJsoup()
+        val document = client.get("$baseUrl/web/ranking/$path", Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("section.PCM-productRanking li > a").map {
             SManga.create().apply {
                 url = it.absUrl("href").toHttpUrl().pathSegments.last()
                 title = it.selectFirst(".PCM-rankingProduct_title p")!!.text()
-                thumbnail_url = it.selectFirst("img.js_lazy")?.absUrl("data-original")?.toCoverUrl()
+                thumbnailUrl = it.selectFirst("img.js_lazy")?.absUrl("data-original")?.toCoverUrl()
             }
         }
 
         return MangasPage(mangas, false)
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val details = async {
-            if (!fetchDetails) return@async manga
-            val document = client.get(getMangaUrl(manga)).asJsoup()
+    ): SMangaUpdate = SMangaUpdate(
+        manga = details@{
+            if (!fetchDetails) return@details manga
+            val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
             val statusText = document.selectFirst("ul.PCM-productStatus")?.text()
 
             SManga.create().apply {
                 title = document.selectFirst("h1.PCM-productTitle")!!.text()
                 author = document.select("ul.PCM-productAuthor li a").joinToString { it.text() }
-                genre = document.select("ul.PCM-productGenre li a, .PCM-productDesc_tagList li a").joinToString { it.text() }
+                genres = document.select("ul.PCM-productGenre li a, .PCM-productDesc_tagList li a").map { it.text() }
                 description = document.selectFirst("div.PCM-productDesc > p")?.text()
-                thumbnail_url = document.selectFirst("img.PCM-productThum_img")?.absUrl("src")?.toCoverUrl()
+                thumbnailUrl = document.selectFirst("img.PCM-productThum_img")?.absUrl("src")?.toCoverUrl()
                 status = when {
-                    statusText?.contains("連載中") == true -> SManga.ONGOING
-                    statusText?.contains("完結") == true -> SManga.COMPLETED
-                    else -> SManga.UNKNOWN
+                    statusText?.contains("連載中") == true -> SManga.Status.ONGOING
+                    statusText?.contains("完結") == true -> SManga.Status.COMPLETED
+                    else -> SManga.Status.UNKNOWN
                 }
             }
-        }
-        val chapterList = async {
-            if (!fetchChapters) return@async chapters
+        },
+        chapters = chapterList@{
+            if (!fetchChapters) return@chapterList chapters
             val hideLocked = preferences.getBoolean(HIDE_LOCKED_PREF_KEY, false)
-            val volumes = async { getVolumes(manga, hideLocked) }
-            val episodes = async { getEpisodes(manga, hideLocked) }
+            coroutineScope {
+                val volumes = async { getVolumes(manga, hideLocked) }
+                val episodes = async { getEpisodes(manga, hideLocked) }
 
-            (volumes.await() + episodes.await()).reversed()
-        }
-
-        SMangaUpdate(
-            details.await(),
-            chapterList.await(),
-        )
-    }
+                (volumes.await() + episodes.await()).reversed()
+            }
+        },
+    )
 
     private suspend fun getEpisodes(manga: SManga, hideLocked: Boolean): List<SChapter> {
-        val document = client.get("${getMangaUrl(manga)}/episodes?etype=E").asJsoup()
+        val document = client.get("${getMangaUrl(manga)}/episodes?etype=E", Fetch.DOCUMENT).asJsoup()
         val mangaTitle = document.selectFirst(".PCM-headTitle_name")?.text()
 
         return document.selectFirst("ul#js_episodeList")?.select("li").orEmpty().mapNotNull {
@@ -160,7 +158,7 @@ abstract class Piccoma :
     }
 
     private suspend fun getVolumes(manga: SManga, hideLocked: Boolean): List<SChapter> {
-        val document = client.get("${getMangaUrl(manga)}/episodes?etype=V").asJsoup()
+        val document = client.get("${getMangaUrl(manga)}/episodes?etype=V", Fetch.DOCUMENT).asJsoup()
         val mangaTitle = document.selectFirst(".PCM-headTitle_name")?.text()
 
         return document.selectFirst("ul#js_volumeList")?.select("li").orEmpty().mapNotNull {
@@ -192,7 +190,7 @@ abstract class Piccoma :
     private fun String.stripTitle(mangaTitle: String?): String = if (mangaTitle != null) replace(mangaTitle, "").trim() else this
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val script = document.selectFirst("script:containsData(var _pdata_)")?.data()
             ?: throw Exception("Log in via Webview and purchase this product to read.")
 

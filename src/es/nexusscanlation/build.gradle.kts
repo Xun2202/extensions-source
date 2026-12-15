@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "NexusScanlation"
-    versionCode = 7
+    versionCode = 8
     contentWarning = ContentWarning.NSFW
-    libVersion = "1.6"
 
     source {
         lang = "es"

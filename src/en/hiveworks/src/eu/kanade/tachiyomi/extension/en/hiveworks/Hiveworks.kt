@@ -3,18 +3,17 @@ package eu.kanade.tachiyomi.extension.en.hiveworks
 import android.net.Uri
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.tryParseDate
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 import okhttp3.OkHttpClient
 import okhttp3.Response
@@ -30,7 +29,6 @@ import kotlin.time.Duration.Companion.minutes
  */
 @Source
 abstract class Hiveworks : KeiSource() {
-
     // Client
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = connectTimeout(1.minutes)
@@ -40,7 +38,7 @@ abstract class Hiveworks : KeiSource() {
 
     // Popular
 
-    override suspend fun getPopularManga(page: Int): MangasPage = comicBlocksParse(client.get(baseUrl))
+    override suspend fun getPopularMangaList(page: Int): MangasPage = comicBlocksParse(client.get(baseUrl, Fetch.DOCUMENT))
 
     private fun comicBlocksParse(response: Response): MangasPage {
         val document = response.asJsoup()
@@ -57,9 +55,9 @@ abstract class Hiveworks : KeiSource() {
 
     // Latest
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val day = LocalDate.now().dayOfWeek.name.lowercase(Locale.US)
-        return comicBlocksParse(client.get("$baseUrl/home/update-day/$day"))
+        return comicBlocksParse(client.get("$baseUrl/home/update-day/$day", Fetch.DOCUMENT))
     }
 
     // Search
@@ -87,7 +85,7 @@ abstract class Hiveworks : KeiSource() {
         query: String = "",
         transform: (Element) -> SManga = ::mangaFromElement,
     ): MangasPage {
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
 
         val mangas = document.select(SEARCH_MANGA_SELECTOR)
             .filter { query.isEmpty() || it.text().contains(query, true) }
@@ -97,7 +95,7 @@ abstract class Hiveworks : KeiSource() {
     }
 
     private fun searchOriginalMangaFromElement(element: Element): SManga = SManga.create().apply {
-        thumbnail_url = element.select("img")[1].attr("abs:src")
+        thumbnailUrl = element.select("img")[1].attr("abs:src")
         title = element.select("div.header").text().substringBefore("by").trim()
         author = element.select("div.header").text().substringAfter("by").trim()
         artist = author
@@ -111,11 +109,11 @@ abstract class Hiveworks : KeiSource() {
         val manga = SManga.create()
         manga.url = element.select("a.comiclink").first()!!.attr("abs:href")
         manga.title = element.select("h1").text()
-        manga.thumbnail_url = element.select("img").attr("abs:src")
+        manga.thumbnailUrl = element.select("img").attr("abs:src")
         manga.artist = element.select("h2").text().removePrefix("by").trim()
         manga.author = manga.artist
         manga.description = element.select("div.description").text()
-        manga.genre = element.select("div.comicrating").text()
+        manga.genres = element.select("div.comicrating").eachText()
         return manga
     }
 
@@ -123,16 +121,15 @@ abstract class Hiveworks : KeiSource() {
 
     override fun getChapterUrl(chapter: SChapter): String = chapter.url
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val details = async { if (fetchDetails) fetchMangaDetails(manga) else manga }
-        val chapterList = async { if (fetchChapters) fetchChapterList(manga) else chapters }
-        SMangaUpdate(details.await(), chapterList.await())
-    }
+    ): SMangaUpdate = SMangaUpdate(
+        manga = { if (fetchDetails) fetchMangaDetails(manga) else manga },
+        chapters = { if (fetchChapters) fetchChapterList(manga) else chapters },
+    )
 
     // Details
     // Fetches details by calling home page again and using the existing url to find the correct comic
@@ -147,7 +144,7 @@ abstract class Hiveworks : KeiSource() {
     // Chapters
 
     private suspend fun fetchChapterList(manga: SManga): List<SChapter> {
-        if (manga.status == SManga.LICENSED) throw Exception("Licensed - No chapters to show")
+        if (manga.status == SManga.Status.LICENSED) throw Exception("Licensed - No chapters to show")
 
         val uri = Uri.parse(manga.url).buildUpon()
         when {
@@ -191,13 +188,13 @@ abstract class Hiveworks : KeiSource() {
     private fun createChapter(element: Element, baseUrl: String?) = SChapter.create().apply {
         name = element.text().substringAfter("-").trim()
         url = baseUrl + element.attr("value")
-        date_upload = DATE_FORMATTER.tryParseDate(element.text().substringBefore("-").trim())
+        dateUpload = DATE_FORMATTER.tryParseDate(element.text().substringBefore("-").trim())
     }
 
     // Pages
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val response = client.get(chapter.url)
+        val response = client.get(chapter.url, Fetch.DOCUMENT)
         val url = response.request.url
         val document = response.asJsoup()
         val pages = mutableListOf<Page>()
@@ -245,10 +242,10 @@ abstract class Hiveworks : KeiSource() {
             chapters.add(
                 SChapter.create().apply {
                     val chapterNumber = it.select(".archive-date").text().substringAfter("#").substringBefore(",")
-                    chapter_number = chapterNumber.toFloat()
+                    this.chapterNumber = chapterNumber.toFloat()
                     name = "#$chapterNumber ${it.select("div.archive-title").text()} (${it.select(".archive-game").text()})"
                     url = it.select("a").attr("abs:href")
-                    date_upload = AWKWARDZOMBIE_DATE_FORMAT.tryParseDate(it.select(".archive-date").text().substringAfter(", "))
+                    dateUpload = AWKWARDZOMBIE_DATE_FORMAT.tryParseDate(it.select(".archive-date").text().substringAfter(", "))
                 },
             )
         }
@@ -267,7 +264,7 @@ abstract class Hiveworks : KeiSource() {
             chapter.url = elements[i].attr("href")
             // Date upload isn't available for witchy, unfortunately. As a
             // workaround to ensure notifications work, use system time.
-            chapter.date_upload = System.currentTimeMillis()
+            chapter.dateUpload = System.currentTimeMillis()
             chapters.add(chapter)
         }
         chapters.retainAll { it.url.contains("page-") }
@@ -297,7 +294,7 @@ abstract class Hiveworks : KeiSource() {
                 val urlPath = elements[c].attr("href")
                 chapter.url = requestUrl.resolve("../../$urlPath").toString()
                 // use system time as the date of the chapters are per page and takes to long to pull each one.
-                chapter.date_upload = System.currentTimeMillis()
+                chapter.dateUpload = System.currentTimeMillis()
                 chapters.add(chapter)
             }
         }
@@ -308,7 +305,7 @@ abstract class Hiveworks : KeiSource() {
 
     // Used to throw custom error codes for http codes
     private suspend fun getWithErrors(url: String): Response {
-        val response = client.get(url, ensureSuccess = false)
+        val response = client.get(url, Fetch.DOCUMENT, ensureSuccess = false)
         if (!response.isSuccessful) {
             response.close()
             when (response.code) {

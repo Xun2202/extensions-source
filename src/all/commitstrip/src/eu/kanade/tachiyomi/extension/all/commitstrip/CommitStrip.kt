@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.all.commitstrip
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.tryParseDate
 import java.time.format.DateTimeFormatter
@@ -29,7 +30,7 @@ abstract class CommitStrip : KeiSource() {
     private fun createManga(year: Int): SManga = SManga.create().apply {
         url = "$baseUrl/$siteLang/$year"
         title = "$name ($year)"
-        thumbnail_url = when (lang) {
+        thumbnailUrl = when (lang) {
             "en" -> LOGO_EN
             "fr" -> LOGO_FR
             else -> LOGO_EN
@@ -40,7 +41,7 @@ abstract class CommitStrip : KeiSource() {
             else -> AUTHOR_EN
         }
         artist = ARTIST
-        status = if (year != currentYear) SManga.COMPLETED else SManga.ONGOING
+        status = if (year != currentYear) SManga.Status.COMPLETED else SManga.Status.ONGOING
         description = when (lang) {
             "en" -> "$SUMMARY_EN $NOTE $year"
             "fr" -> "$SUMMARY_FR $NOTE $year"
@@ -50,18 +51,18 @@ abstract class CommitStrip : KeiSource() {
 
     // Popular
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         // have one manga entry for each year
         val mangas = (currentYear downTo 2012).map { createManga(it) }
         return MangasPage(mangas, false)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     // Search
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
-        val filtered = getPopularManga(1).mangas.filter { it.title.contains(query, ignoreCase = true) }
+        val filtered = getPopularMangaList(1).mangas.filter { it.title.contains(query, ignoreCase = true) }
         return MangasPage(filtered, false)
     }
 
@@ -73,7 +74,7 @@ abstract class CommitStrip : KeiSource() {
 
     // Details & Chapters
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -82,7 +83,7 @@ abstract class CommitStrip : KeiSource() {
         if (!fetchChapters) return SMangaUpdate(manga, chapters)
 
         // years without any strip (e.g. 2023) return 404
-        val response = client.get("${manga.url}/?", ensureSuccess = false)
+        val response = client.get("${manga.url}/?", Fetch.DOCUMENT, ensureSuccess = false)
         if (response.code == 404) {
             response.close()
             return SMangaUpdate(manga, emptyList())
@@ -94,13 +95,13 @@ abstract class CommitStrip : KeiSource() {
         }
 
         val chapterList = (1..pages).flatMap { page ->
-            client.get("${manga.url}/page/$page/?").asJsoup().select(".excerpt a").map { element ->
+            client.get("${manga.url}/page/$page/?", Fetch.DOCUMENT).asJsoup().select(".excerpt a").map { element ->
                 SChapter.create().apply {
                     url = "$baseUrl/$siteLang" + element.attr("href").substringAfter(baseUrl)
 
                     // get the chapter date from the url
                     val dateStr = dateRegex.find(url)?.value
-                    date_upload = dateFormat.tryParseDate(dateStr)
+                    dateUpload = dateFormat.tryParseDate(dateStr)
 
                     name = element.select("span").text()
                 }
@@ -109,7 +110,7 @@ abstract class CommitStrip : KeiSource() {
 
         val total = chapterList.size
         chapterList.forEachIndexed { index, chapter ->
-            chapter.chapter_number = (total - index).toFloat()
+            chapter.chapterNumber = (total - index).toFloat()
         }
 
         return SMangaUpdate(manga, chapterList)
@@ -118,7 +119,7 @@ abstract class CommitStrip : KeiSource() {
     // Page
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val imageUrl = client.get(chapter.url).asJsoup().selectFirst(".entry-content p img")?.attr("abs:src") ?: ""
+        val imageUrl = client.get(chapter.url, Fetch.DOCUMENT).asJsoup().selectFirst(".entry-content p img")?.attr("abs:src") ?: ""
         return listOf(Page(0, imageUrl = imageUrl))
     }
 

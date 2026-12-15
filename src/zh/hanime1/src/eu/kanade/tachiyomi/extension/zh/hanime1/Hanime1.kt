@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.zh.hanime1
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import kotlinx.serialization.json.JsonElement
@@ -19,15 +20,15 @@ import org.jsoup.nodes.Element
 abstract class Hanime1 : KeiSource() {
     private val comicHomepage get() = "$baseUrl/comics"
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val document = client.get(comicHomepage).asJsoup()
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val document = client.get(comicHomepage, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("h3:containsOwn(發燒漫畫) ~ div.comic-rows-videos-div")
             .map { comicDivToManga(it) }
         return MangasPage(mangas, false)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val document = client.get("$comicHomepage?page=$page").asJsoup()
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        val document = client.get("$comicHomepage?page=$page", Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("h3:containsOwn(最新上傳) ~ div.comic-rows-videos-div")
             .map { comicDivToManga(it) }
         val hasNextPage = document.select("ul.pagination a[rel=next]").isNotEmpty()
@@ -44,20 +45,20 @@ abstract class Hanime1 : KeiSource() {
             searchUrl.addQueryParameter("sort", it)
         }
 
-        val document = client.get(searchUrl.build()).asJsoup()
+        val document = client.get(searchUrl.build(), Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("div#comics-search-tag-top-row + div div.comic-rows-videos-div")
             .map { comicDivToManga(it) }
         val hasNextPage = document.select("ul.pagination a[rel=next]").isNotEmpty()
         return MangasPage(mangas, hasNextPage)
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val response = client.get(getMangaUrl(manga))
+        val response = client.get(getMangaUrl(manga), Fetch.DOCUMENT)
         val requestUrl = response.request.url.toString()
         val document = response.asJsoup()
 
@@ -65,10 +66,10 @@ abstract class Hanime1 : KeiSource() {
         val updatedManga = SManga.create().apply {
             url = manga.url
             title = brief?.select(".title.comics-metadata-top-row")?.first()?.text() ?: manga.title
-            thumbnail_url =
+            thumbnailUrl =
                 brief?.parent()?.select("div.col-md-4 img")?.attr("data-srcset")?.extraSrc()
             author = selectInfo("作者：", brief) ?: selectInfo("社團：", brief)
-            genre = selectInfo("分類：", brief)
+            genres = brief?.select(":containsOwn(分類：)")?.select("div.no-select")?.eachText().orEmpty()
         }
 
         val chapterList =
@@ -98,7 +99,7 @@ abstract class Hanime1 : KeiSource() {
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val currentImage = document.select("img#current-page-image")
         val dataExtension = currentImage.attr("data-extension")
         val dataPrefix = currentImage.attr("data-prefix")
@@ -107,7 +108,7 @@ abstract class Hanime1 : KeiSource() {
         // Galleries mix jpg/webp per page and data-extension only matches the first one; the comic page
         // lists a thumbnail ("<n>t.<ext>") per page with the right extension
         val comicUrl = getChapterUrl(chapter).substringBeforeLast("/")
-        val extensions = client.get(comicUrl).asJsoup()
+        val extensions = client.get(comicUrl, Fetch.DOCUMENT).asJsoup()
             .select("a[href^=$comicUrl/] img[data-srcset]")
             .associate {
                 val number = it.parent()!!.attr("href").substringAfterLast("/")
@@ -129,7 +130,7 @@ abstract class Hanime1 : KeiSource() {
     private fun comicDivToManga(element: Element) = SManga.create().apply {
         setUrlWithoutDomain(element.select("a").attr("abs:href"))
         title = element.select("div.comic-rows-videos-title").text()
-        thumbnail_url = element.select("img").attr("data-srcset").extraSrc()
+        thumbnailUrl = element.select("img").attr("data-srcset").extraSrc()
     }
 
     private fun String.extraSrc(): String = split(",").first()

@@ -5,14 +5,15 @@ import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParseDateTime
@@ -59,8 +60,8 @@ abstract class ComicsKingdom :
         }.build(),
     )
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getMangaList("relevance", page)
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getMangaList("modified", page)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getMangaList("relevance", page)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getMangaList("modified", page)
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage = parseMangaList(
         mangaApiUrl().apply {
             addQueryParameter("search", query)
@@ -94,11 +95,11 @@ abstract class ComicsKingdom :
     )
 
     private suspend fun parseMangaList(url: HttpUrl): MangasPage {
-        val list = client.get(url).parseAs<List<Manga>>()
+        val list = client.get(url, Fetch.XHR).parseAs<List<Manga>>()
         return MangasPage(
             list.map {
                 SManga.create().apply {
-                    thumbnail_url = thumbnailUrlRegex.find(it.yoast_head)?.groupValues?.get(1)
+                    thumbnailUrl = thumbnailUrlRegex.find(it.yoast_head)?.groupValues?.get(1)
                     setUrlWithoutDomain(
                         mangaApiUrl().apply {
                             addPathSegment(it.id.toString())
@@ -113,21 +114,21 @@ abstract class ComicsKingdom :
         )
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val mangaData = client.get(baseUrl + manga.url).parseAs<Manga>()
+        val mangaData = client.get(baseUrl + manga.url, Fetch.XHR).parseAs<Manga>()
 
         val updatedManga = SManga.create().apply {
             url = manga.url
             title = mangaData.title.rendered
             author = mangaData.meta.ck_byline_on_app.substringAfter("By").trim()
             description = Jsoup.parse(mangaData.content.rendered).text()
-            status = SManga.UNKNOWN
-            thumbnail_url = thumbnailUrlRegex.find(mangaData.yoast_head)?.groupValues?.get(1)
+            status = SManga.Status.UNKNOWN
+            thumbnailUrl = thumbnailUrlRegex.find(mangaData.yoast_head)?.groupValues?.get(1)
         }
 
         return SMangaUpdate(
@@ -142,13 +143,13 @@ abstract class ComicsKingdom :
         val mangaName = mangaData.link.toHttpUrl().pathSegments.last()
 
         if (shouldCompact()) {
-            val body = client.get(mangaData.link).use { it.body.string() }
+            val body = client.get(mangaData.link, Fetch.DOCUMENT).use { it.body.string() }
             val postCount = compactChapterCountRegex.findAll(body)
                 .find { result -> result.groupValues[1].toDouble() > 0 }!!.groupValues[1].toDouble()
             val maxPage = ceil(postCount / chapterPerPage)
             return List(maxPage.roundToInt()) { idx ->
                 SChapter.create().apply {
-                    chapter_number = idx * 0.01F
+                    chapterNumber = idx * 0.01F
                     name =
                         "${idx * chapterPerPage + 1}-${if (postCount - (idx + 1) * chapterPerPage < 0) postCount.toInt() else (idx + 1) * chapterPerPage}"
                     setUrlWithoutDomain(
@@ -173,7 +174,7 @@ abstract class ComicsKingdom :
             val list = chapterData.map {
                 chapterNum += 0.01F
                 SChapter.create().apply {
-                    chapter_number = chapterNum
+                    chapterNumber = chapterNum
                     setUrlWithoutDomain(
                         chapterApiUrl().apply {
                             addPathSegment(it.id.toString())
@@ -181,7 +182,7 @@ abstract class ComicsKingdom :
                         }
                             .toString(),
                     )
-                    date_upload = dateFormat.tryParseDateTime(it.date)
+                    dateUpload = dateFormat.tryParseDateTime(it.date)
                     name = it.date.substringBefore("T")
                 }
             }
@@ -211,7 +212,7 @@ abstract class ComicsKingdom :
             addQueryParameter("page", page.toString())
         }.build()
 
-        return client.get(url).parseAs<List<Chapter>>()
+        return client.get(url, Fetch.XHR).parseAs<List<Chapter>>()
     }
 
     override fun getChapterUrl(chapter: SChapter): String {
@@ -222,7 +223,7 @@ abstract class ComicsKingdom :
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val response = client.get(baseUrl + chapter.url)
+        val response = client.get(baseUrl + chapter.url, Fetch.XHR)
         if (shouldCompact()) {
             return response.parseAs<List<Chapter>>()
                 .mapIndexed { idx, chapter ->

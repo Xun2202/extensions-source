@@ -2,14 +2,15 @@ package eu.kanade.tachiyomi.extension.en.comicland
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import kotlinx.serialization.json.JsonElement
@@ -22,20 +23,20 @@ abstract class ComicLand : KeiSource() {
     private val apiUrl = "https://api.comicland.org/api"
 
     // ============================== Popular ==============================
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val offset = (page - 1) * 20
         return mangaListParse("$apiUrl/comics/popular?offset=$offset&limit=20".toHttpUrl())
     }
 
     private suspend fun mangaListParse(url: HttpUrl): MangasPage {
-        val res = client.get(url).parseAs<ApiResponse<PageData>>()
+        val res = client.get(url, Fetch.XHR).parseAs<ApiResponse<PageData>>()
         val data = res.data ?: return MangasPage(emptyList(), false)
 
         return MangasPage(data.comics.map { it.toSManga() }, data.hasNextPage)
     }
 
     // ============================== Latest ===============================
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val offset = (page - 1) * 20
         return mangaListParse("$apiUrl/comics?offset=$offset&limit=20&status=ongoing".toHttpUrl())
     }
@@ -72,13 +73,13 @@ abstract class ComicLand : KeiSource() {
     // ============================== Details ==============================
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/comic/${manga.url}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val res = client.get("$apiUrl/comic/detail?slug=${manga.url}").parseAs<ApiResponse<ComicDetailDto>>()
+        val res = client.get("$apiUrl/comic/detail?slug=${manga.url}", Fetch.XHR).parseAs<ApiResponse<ComicDetailDto>>()
         val data = res.data ?: throw Exception("Failed to parse manga details")
 
         return SMangaUpdate(
@@ -92,7 +93,7 @@ abstract class ComicLand : KeiSource() {
         val slug = chapter.url.substringAfter("/comic/").substringBefore("/chapter/")
         val index = chapter.url.substringAfter("/chapter/")
 
-        val res = client.get("$apiUrl/chapter/pages_by_index?slug=$slug&index=$index").parseAs<ApiResponse<PagesData>>()
+        val res = client.get("$apiUrl/chapter/pages_by_index?slug=$slug&index=$index", Fetch.XHR).parseAs<ApiResponse<PagesData>>()
         val pages = res.data?.pages ?: emptyList()
 
         return pages.mapIndexed { index, url ->

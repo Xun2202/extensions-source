@@ -6,18 +6,14 @@ plugins {
 
 keiyoushi {
     name = "TuiTruyen"
-    versionCode = 5
+    versionCode = 7
     contentWarning = ContentWarning.SAFE
-    libVersion = "1.6"
+    theme = "bfang"
 
     source {
         lang = "vi"
         baseUrl {
             custom("https://tuitruyen.top")
         }
-    }
-
-    deeplink {
-        path("/manga/.*")
     }
 }

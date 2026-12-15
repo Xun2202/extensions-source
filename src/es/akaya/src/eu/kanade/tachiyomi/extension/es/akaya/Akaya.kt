@@ -2,16 +2,17 @@ package eu.kanade.tachiyomi.extension.es.akaya
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonRequestBody
@@ -48,14 +49,15 @@ abstract class Akaya : KeiSource() {
 
         response
     }.rateLimit(1, 1.seconds)
-    override suspend fun getPopularManga(page: Int): MangasPage = parseMangaList(
+    override suspend fun getPopularMangaList(page: Int): MangasPage = parseMangaList(
         client.get(
             "$baseUrl/collection/6aadb3142d515?page=$page",
+            Fetch.DOCUMENT,
         ),
     )
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = parseMangaList(
-        client.get("$baseUrl/explorer/all?page=$page"),
+    override suspend fun getLatestMangaList(page: Int): MangasPage = parseMangaList(
+        client.get("$baseUrl/explorer/all?page=$page", Fetch.DOCUMENT),
     )
 
     override suspend fun getSearchMangaList(
@@ -86,13 +88,13 @@ abstract class Akaya : KeiSource() {
         }
 
         return parseMangaList(
-            client.get("$baseUrl/explorer/all?page=$page"),
+            client.get("$baseUrl/explorer/all?page=$page", Fetch.DOCUMENT),
         )
     }
 
     private suspend fun livewireSearch(query: String): Response {
         val homeDocument = client
-            .get(baseUrl)
+            .get(baseUrl, Fetch.DOCUMENT)
             .asJsoup()
 
         val component = homeDocument
@@ -147,6 +149,7 @@ abstract class Akaya : KeiSource() {
         return client.post(
             "$baseUrl/livewire-c4e82cae/update",
             requestHeaders,
+            Fetch.XHR,
             payload.toJsonRequestBody(),
         )
     }
@@ -158,7 +161,7 @@ abstract class Akaya : KeiSource() {
         val explorerUrl = "$baseUrl/explorer/all?page=$page"
 
         val explorerDocument = client
-            .get(explorerUrl)
+            .get(explorerUrl, Fetch.DOCUMENT)
             .asJsoup()
 
         val component = explorerDocument
@@ -218,6 +221,7 @@ abstract class Akaya : KeiSource() {
         return client.post(
             "$baseUrl/livewire-c4e82cae/update",
             requestHeaders,
+            Fetch.XHR,
             payload.toJsonRequestBody(),
         )
     }
@@ -266,7 +270,7 @@ abstract class Akaya : KeiSource() {
                 SManga.create().apply {
                     setUrlWithoutDomain(link.attr("href"))
                     this.title = title
-                    thumbnail_url = image?.absUrl("src")
+                    thumbnailUrl = image?.absUrl("src")
                 }
             }
             .distinctBy { it.url }
@@ -298,7 +302,7 @@ abstract class Akaya : KeiSource() {
                     title = image.attr("alt").ifBlank {
                         element.selectFirst("h1")?.text().orEmpty()
                     }
-                    thumbnail_url = image.attr("abs:src")
+                    thumbnailUrl = image.attr("abs:src")
                 }
             }
 
@@ -316,14 +320,14 @@ abstract class Akaya : KeiSource() {
         GenreFilter(),
     )
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val document = client
-            .get(getMangaUrl(manga))
+            .get(getMangaUrl(manga), Fetch.DOCUMENT)
             .asJsoup()
 
         val updatedManga = parseMangaDetails(document)
@@ -368,17 +372,17 @@ abstract class Akaya : KeiSource() {
 
             author = authors.joinToString(", ")
 
-            genre = genres.joinToString(", ")
+            this.genres = genres
 
             status = when {
                 statusText.contains("finalizada", ignoreCase = true) ->
-                    SManga.COMPLETED
+                    SManga.Status.COMPLETED
 
                 statusText.contains("cancelada", ignoreCase = true) ->
-                    SManga.CANCELLED
+                    SManga.Status.CANCELLED
 
                 else ->
-                    SManga.ONGOING
+                    SManga.Status.ONGOING
             }
 
             description = document
@@ -388,7 +392,7 @@ abstract class Akaya : KeiSource() {
                 ?.trim()
                 .orEmpty()
 
-            thumbnail_url = document
+            thumbnailUrl = document
                 .selectFirst("meta[property=og:image]")
                 ?.attr("content")
                 ?.replace("/chapters/", "/content/")
@@ -419,7 +423,7 @@ abstract class Akaya : KeiSource() {
                 SChapter.create().apply {
                     setUrlWithoutDomain(url)
                     name = chapterName
-                    date_upload = dateFormatter.tryParseDate(date)
+                    dateUpload = dateFormatter.tryParseDate(date)
                 }
             }
     }
@@ -466,6 +470,7 @@ abstract class Akaya : KeiSource() {
         return client.post(
             "$baseUrl/livewire-c4e82cae/update",
             requestHeaders,
+            Fetch.XHR,
             payload.toJsonRequestBody(),
         )
     }
@@ -579,7 +584,7 @@ abstract class Akaya : KeiSource() {
         }
 
         val document = client
-            .get(getChapterUrl(chapter))
+            .get(getChapterUrl(chapter), Fetch.DOCUMENT)
             .asJsoup()
 
         val imageUrls = document.select("img").mapNotNull { image ->

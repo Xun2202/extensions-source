@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.en.darkscience
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.tryParseDate
 import org.jsoup.nodes.Document
@@ -17,11 +18,12 @@ import java.util.Locale
 
 @Source
 abstract class DarkScience : KeiSource() {
+
     override val supportsLatest = false
 
     private fun initTheManga(manga: SManga): SManga = manga.apply {
         url = "/category/darkscience/"
-        thumbnail_url = "https://dresdencodak.com/wp-content/uploads/2019/03/DC_CastIcon_Kimiko.png"
+        thumbnailUrl = "https://dresdencodak.com/wp-content/uploads/2019/03/DC_CastIcon_Kimiko.png"
         title = name
         author = "Sen (A. Senna Diaz)"
         artist = "Sen (A. Senna Diaz)"
@@ -34,21 +36,21 @@ abstract class DarkScience : KeiSource() {
         | And what exactly is Dark Science anyway?\nSupport the comic on
         | Patreon: https://www.patreon.com/dresdencodak
         """.trimMargin()
-        genre = "Science Fiction, Mystery, LGBT+"
-        status = SManga.ONGOING
+        genres = listOf("Science Fiction", "Mystery", "LGBT+")
+        status = SManga.Status.ONGOING
         initialized = true
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = MangasPage(
+    override suspend fun getPopularMangaList(page: Int): MangasPage = MangasPage(
         listOf(initTheManga(SManga.create())),
         false,
     )
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage = throw UnsupportedOperationException()
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -59,7 +61,7 @@ abstract class DarkScience : KeiSource() {
 
         val updatedChapters = mutableListOf<SChapter>()
 
-        var archivePage: Document? = client.get(baseUrl + updatedManga.url).asJsoup()
+        var archivePage: Document? = client.get(baseUrl + updatedManga.url, Fetch.DOCUMENT).asJsoup()
 
         var chLast = 0.0F
 
@@ -67,7 +69,7 @@ abstract class DarkScience : KeiSource() {
             val nextArchivePageUrl = archivePage.selectFirst("""#nav-below .nav-previous > a""")
                 ?.attr("href")
             val nextArchivePage = if (nextArchivePageUrl != null) {
-                client.get(nextArchivePageUrl).asJsoup()
+                client.get(nextArchivePageUrl, Fetch.DOCUMENT).asJsoup()
             } else {
                 null
             }
@@ -82,8 +84,8 @@ abstract class DarkScience : KeiSource() {
                 updatedChapters.add(
                     SChapter.create().apply {
                         name = chTitle
-                        chapter_number = chNum
-                        date_upload = dateFormat.tryParseDate(chapterDateRegex.find(chLink)?.groupValues?.get(1))
+                        chapterNumber = chNum
+                        dateUpload = dateFormat.tryParseDate(chapterDateRegex.find(chLink)?.groupValues?.get(1))
                         setUrlWithoutDomain(chLink)
                     },
                 )
@@ -102,7 +104,7 @@ abstract class DarkScience : KeiSource() {
     override suspend fun getPageList(chapter: SChapter): List<Page> = listOf(
         Page(
             0,
-            imageUrl = client.get(getChapterUrl(chapter)).asJsoup()
+            imageUrl = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
                 .selectFirst("article.post img.aligncenter")!!
                 .attr("src"),
         ),

@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.ru.unicomics
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -33,11 +34,10 @@ abstract class UniComics : KeiSource() {
         rateLimit(3)
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val document = client.get("$baseUrl/comics/series/page/$page").asJsoup()
-        val mangas = document.select(".comics-grid .comic-card").mapNotNull { element ->
-            popularMangaFromElement(element)
-        }
+    override suspend fun getPopularMangaList(page: Int): MangasPage = comicsGridPage(client.get("$baseUrl/comics/series/page/$page", Fetch.DOCUMENT).asJsoup())
+
+    private fun comicsGridPage(document: Document): MangasPage {
+        val mangas = document.select(".comics-grid .comic-card").mapNotNull(::popularMangaFromElement)
         val hasNextPage = document.selectFirst("select.mobilePageSelector option[selected] ~ option") != null
         return MangasPage(mangas, hasNextPage)
     }
@@ -54,131 +54,108 @@ abstract class UniComics : KeiSource() {
         return SManga.create().apply {
             this.title = title
             setUrlWithoutDomain(url)
-            thumbnail_url = element.selectFirst(".comic-image-link img, img")?.absUrl("src")
+            thumbnailUrl = element.selectFirst(".comic-image-link img, img")?.absUrl("src")
         }
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val document = client.get("$baseUrl/comics/online/page/$page").asJsoup()
-        val mangas = document.select(".comics-grid .comic-card").mapNotNull { element ->
-            popularMangaFromElement(element)
-        }
-        val hasNextPage = document.selectFirst("select.mobilePageSelector option[selected] ~ option") != null
-        return MangasPage(mangas, hasNextPage)
-    }
+    override suspend fun getLatestMangaList(page: Int): MangasPage = comicsGridPage(client.get("$baseUrl/comics/online/page/$page", Fetch.DOCUMENT).asJsoup())
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val events = filters.firstInstanceOrNull<GetEventsList>()
         val publisher = filters.firstInstanceOrNull<Publishers>()
 
-        val url = when {
-            query.isNotEmpty() -> HttpUrl.Builder()
-                .scheme("https")
-                .host("yandex.ru")
-                .addPathSegments("search/site/")
-                .addQueryParameter("searchid", "14915852")
-                .addQueryParameter("text", query)
-                .addQueryParameter("web", "0")
-                .addQueryParameter("l10n", "ru")
-                .addQueryParameter("p", (page - 1).toString())
-                .build().toString()
-
-            (events?.state ?: 0) > 0 -> "$baseUrl$PATH_EVENTS"
+        when {
+            query.isNotEmpty() -> return searchByMap(query)
+            (events?.state ?: 0) > 0 -> return getEvents(page)
             (publisher?.state ?: 0) > 0 -> {
                 val publisherName = publisher!!.urls[publisher.state]
-                "$baseUrl$PATH_PUBLISHERS/$publisherName/page/$page"
+                return comicsGridPage(client.get("$baseUrl$PATH_PUBLISHERS/$publisherName/page/$page", Fetch.DOCUMENT).asJsoup())
             }
 
-            else -> return getPopularManga(page)
+            else -> return getPopularMangaList(page)
         }
-
-        return searchMangaParse(client.get(url).asJsoup())
     }
 
-    private fun searchMangaParse(document: Document): MangasPage {
-        if (document.location().contains("yandex")) {
-            if (document.selectFirst(".CheckboxCaptcha, .captcha__captcha") != null) {
-                throw Exception("Пройдите капчу Yandex в WebView (слишком много запросов)")
+    // The site's own search is a client-side Yandex SiteSearch widget, so instead the
+    // /map page (which lists every series by RU and EN title) is matched client-side.
+    private suspend fun searchByMap(query: String): MangasPage {
+        val queryTokens = QUERY_TOKEN_REGEX.findAll(query.lowercase()).map { it.value }.toList()
+        if (queryTokens.isEmpty()) return MangasPage(emptyList(), false)
+
+        val document = client.get("$baseUrl/map", Fetch.DOCUMENT).asJsoup()
+
+        // Filter before dedup: /map lists every series twice (RU and EN titles sharing
+        // one slug), so a query matching only one variant must survive.
+        val filtered = document.select("a[href^=/comics/series/]").mapNotNull { a ->
+            val href = a.attr("href")
+            val title = a.text()
+            if (title.isEmpty()) return@mapNotNull null
+            val titleLower = title.lowercase()
+            val hrefLower = href.lowercase()
+            if (queryTokens.all { token -> titleLower.contains(token) || hrefLower.contains(token) }.not()) {
+                return@mapNotNull null
             }
-
-            val mangas = document.select(".b-serp-item__title-link").mapNotNull { a ->
-                val href = a.absUrl("href")
-                if (!href.contains("unicomics.ru")) return@mapNotNull null
-
-                val urlString = href.replace("/comics/issue/", "/comics/series/")
-                    .replace("/comics/online/", "/comics/series/")
-                val seriesUrl = ISSUE_REGEX.replace(urlString, "")
-
-                SManga.create().apply {
-                    setUrlWithoutDomain(seriesUrl)
-                    title = a.text().substringBefore(" (").substringBefore(" №")
-                }
+            SManga.create().apply {
+                setUrlWithoutDomain(href)
+                this.title = title
             }
-            val hasNext = document.selectFirst(".b-pager__next") != null
-            return MangasPage(mangas.distinctBy { it.url }, hasNext)
-        }
+        }.distinctBy { it.url }
 
-        if (document.location().contains(PATH_EVENTS)) {
-            val mangas = document.select(".events-grid .event-card, .list_events").mapNotNull { element ->
-                val a = element.selectFirst("a") ?: return@mapNotNull null
-                val url = a.absUrl("href").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                val title = element.selectFirst(".comic-title-ru, .event-title")?.text()?.takeIf { it.isNotEmpty() }
-                    ?: a.text().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        return MangasPage(filtered, false)
+    }
 
-                SManga.create().apply {
-                    setUrlWithoutDomain(url)
-                    this.title = title
-                    thumbnail_url = element.selectFirst("img")?.absUrl("src")
-                }
+    // The events grid is a single page on the site (no pagination).
+    private suspend fun getEvents(page: Int): MangasPage {
+        if (page > 1) return MangasPage(emptyList(), false)
+        val document = client.get("$baseUrl$PATH_EVENTS", Fetch.DOCUMENT).asJsoup()
+        val mangas = document.select(".events-grid .event-card, .list_events").mapNotNull { element ->
+            val a = element.selectFirst("a") ?: return@mapNotNull null
+            val url = a.absUrl("href").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val title = element.selectFirst(".comic-title-ru, .event-title")?.text()?.takeIf { it.isNotEmpty() }
+                ?: a.text().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+
+            SManga.create().apply {
+                setUrlWithoutDomain(url)
+                this.title = title
+                thumbnailUrl = element.selectFirst("img")?.absUrl("src")
             }
-            return MangasPage(mangas, false)
         }
-
-        val mangas = document.select(".comics-grid .comic-card").mapNotNull { element ->
-            popularMangaFromElement(element)
-        }
-        val hasNextPage = document.selectFirst("select.mobilePageSelector option[selected] ~ option") != null
-
-        return MangasPage(mangas, hasNextPage)
+        return MangasPage(mangas, false)
     }
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         val titleid = url.pathSegments.getOrNull(2) ?: return null
 
         return mangaDetailsParse(
-            client.get("$baseUrl$PATH_URL$titleid").asJsoup(),
+            client.get("$baseUrl$PATH_URL$titleid", Fetch.DOCUMENT).asJsoup(),
         ).apply {
             this.url = PATH_URL + titleid
         }
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val updatedManga = async {
+    ): SMangaUpdate = SMangaUpdate(
+        manga = {
             if (fetchDetails) {
                 mangaDetailsParse(
-                    client.get(getMangaUrl(manga)).asJsoup(),
+                    client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup(),
                 )
             } else {
                 manga
             }
-        }
-        val updatedChapters = async {
-            if (fetchChapters) getChapters(manga) else chapters
-        }
-
-        SMangaUpdate(updatedManga.await(), updatedChapters.await())
-    }
+        },
+        chapters = { if (fetchChapters) getChapters(manga) else chapters },
+    )
 
     private fun mangaDetailsParse(document: Document): SManga = SManga.create().apply {
         val isIssue = document.selectFirst(".issue-info-grid") != null
         if (isIssue) {
             title = document.selectFirst(".issue-info h1")?.text() ?: ""
-            thumbnail_url = document.selectFirst(".issue-cover img")?.absUrl("src")
+            thumbnailUrl = document.selectFirst(".issue-cover img")?.absUrl("src")
 
             val labels = document.select(".issue-info-grid .issue-info-label")
             val values = document.select(".issue-info-grid .issue-info-value")
@@ -190,7 +167,7 @@ abstract class UniComics : KeiSource() {
             val titleRu = document.selectFirst(".series-main h1")?.text()
             val titleEn = document.selectFirst(".series-main h2")?.text()
             title = titleRu ?: titleEn ?: ""
-            thumbnail_url = document.selectFirst(".cover-series img, .cover-series-mobile img")?.absUrl("src")
+            thumbnailUrl = document.selectFirst(".cover-series img, .cover-series-mobile img")?.absUrl("src")
 
             val labels = document.select(".series-info-grid .label")
             val values = document.select(".series-info-grid .value")
@@ -210,7 +187,7 @@ abstract class UniComics : KeiSource() {
     private suspend fun getChapters(manga: SManga): List<SChapter> = coroutineScope {
         val chapters = mutableListOf<SChapter>()
         val url = baseUrl + manga.url
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
 
         val isIssue = document.selectFirst(".issue-info-grid") != null
         if (isIssue) {
@@ -218,7 +195,7 @@ abstract class UniComics : KeiSource() {
                 name = document.selectFirst(".issue-info h1")?.text() ?: "Глава"
                 val match = CHAPTER_NUMBER_REGEX.find(name)
                 if (match != null) {
-                    chapter_number = match.groupValues[1].toFloatOrNull() ?: 1f
+                    chapterNumber = match.groupValues[1].toFloatOrNull() ?: 1f
                 }
 
                 val readBtn = document.selectFirst(".btn-read-online-issues")
@@ -242,7 +219,7 @@ abstract class UniComics : KeiSource() {
 
         val pageChapters = pageUrls.map { pageUrl ->
             async {
-                client.get(pageUrl).asJsoup()
+                client.get(pageUrl, Fetch.DOCUMENT).asJsoup()
                     .select(".comics-grid .comic-card")
                     .map {
                         chapterFromElement(it)
@@ -268,12 +245,12 @@ abstract class UniComics : KeiSource() {
         name = ruTitle.ifEmpty { enTitle }
 
         val match = CHAPTER_NUMBER_REGEX.find(name)?.groupValues?.get(1)?.let {
-            chapter_number = it.toFloatOrNull() ?: -1f
+            chapterNumber = it.toFloatOrNull() ?: -1f
         }
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val options = document.select("select.mobilePageSelector option")
         if (options.isNotEmpty()) {
             return options.mapIndexed { i, option ->
@@ -295,13 +272,13 @@ abstract class UniComics : KeiSource() {
     }
 
     override suspend fun getImageUrl(page: Page): String {
-        val document = client.get(page.url).asJsoup()
+        val document = client.get(page.url, Fetch.DOCUMENT).asJsoup()
         return document.selectFirst(".image_online, #b_image, #image")?.absUrl("src") ?: ""
     }
 
     override val supportsFilterFetching = true
 
-    override suspend fun fetchFilterData() = client.get("$baseUrl/comics/publishers").asJsoup()
+    override suspend fun fetchFilterData() = client.get("$baseUrl/comics/publishers", Fetch.DOCUMENT).asJsoup()
         .select(".publishers-card > a:first-child")
         .associate { it.text() to it.attr("href").substringAfterLast("/") }.toJsonElement()
 
@@ -318,7 +295,7 @@ abstract class UniComics : KeiSource() {
         private const val PATH_PUBLISHERS = "/comics/publishers"
         private const val PATH_EVENTS = "/comics/events"
 
-        private val ISSUE_REGEX = "-\\d+/?$".toRegex()
+        private val QUERY_TOKEN_REGEX = "[\\p{L}\\p{N}]+".toRegex()
         private val CHAPTER_NUMBER_REGEX = "№\\s*(\\d+(?:\\.\\d+)?)".toRegex()
         private val PAGINATOR_REGEX = "new Paginator\\(['\"].*?['\"],\\s*(\\d+),\\s*\\d+,\\s*\\d+,\\s*['\"](.*?)['\"]\\)".toRegex()
     }

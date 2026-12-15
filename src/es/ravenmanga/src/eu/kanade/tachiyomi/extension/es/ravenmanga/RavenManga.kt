@@ -2,16 +2,17 @@ package eu.kanade.tachiyomi.extension.es.ravenmanga
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
 import kotlinx.serialization.json.JsonElement
@@ -28,12 +29,12 @@ abstract class RavenManga : KeiSource() {
         rateLimit(2) { it.host == baseUrl.toHttpUrl().host }
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val document = client.get(baseUrl).asJsoup()
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val document = client.get(baseUrl, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("div#div-diario figure, div#div-semanal figure, div#div-mensual figure")
             .map { element ->
                 SManga.create().apply {
-                    thumbnail_url = element.selectFirst("img")?.absUrl("src")
+                    thumbnailUrl = element.selectFirst("img")?.absUrl("src")
                     title = element.selectFirst("figcaption")?.text().orEmpty()
                     element.selectFirst("a")?.attr("href")?.let { setUrlWithoutDomain(it) }
                 }
@@ -43,11 +44,11 @@ abstract class RavenManga : KeiSource() {
         return MangasPage(mangas, false)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val document = client.get(baseUrl).asJsoup()
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        val document = client.get(baseUrl, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("section.flex > div.grid > figure").map { element ->
             SManga.create().apply {
-                thumbnail_url = element.selectFirst("img")?.absUrl("src")
+                thumbnailUrl = element.selectFirst("img")?.absUrl("src")
                 title = element.selectFirst("figcaption")?.text().orEmpty()
                 element.selectFirst("a")?.attr("href")?.let { setUrlWithoutDomain(it) }
             }
@@ -62,7 +63,7 @@ abstract class RavenManga : KeiSource() {
         if (isSearch && query.length < 2) throw Exception("La búsqueda debe tener al menos 2 caracteres")
         val url = if (isSearch) "$baseUrl/comics" else "$baseUrl/comics?page=$page"
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
 
         if (isSearch) {
             val mangas = parseMangaList(document, query)
@@ -71,7 +72,7 @@ abstract class RavenManga : KeiSource() {
 
         val mangas = document.select("section.flex > div.grid > figure").map { element ->
             SManga.create().apply {
-                thumbnail_url = element.selectFirst("img")?.absUrl("src")
+                thumbnailUrl = element.selectFirst("img")?.absUrl("src")
                 title = element.selectFirst("figcaption")?.text().orEmpty()
                 element.selectFirst("a")?.attr("href")?.let { setUrlWithoutDomain(it) }
             }
@@ -103,17 +104,17 @@ abstract class RavenManga : KeiSource() {
             throw Exception("URL no soportada")
         }
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         return parseMangaDetails(document).apply { setUrlWithoutDomain(url.toString()) }
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(baseUrl + manga.url).asJsoup()
+        val document = client.get(baseUrl + manga.url, Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(parseMangaDetails(document), parseChapterList(document))
     }
 
@@ -123,13 +124,13 @@ abstract class RavenManga : KeiSource() {
             title = mainElement.attr("data-project")
         }
 
-        thumbnail_url = document.selectFirst("#coverProject")?.attr("src")
+        thumbnailUrl = document.selectFirst("#coverProject")?.attr("src")
 
         val container = document.selectFirst("section#section-sinopsis")
         if (container != null) {
             description = container.select("p").text()
-            genre = container.select("div.flex:has(div:containsOwn(Géneros)) > div > a > span")
-                .joinToString { it.text() }
+            genres = container.select("div.flex:has(div:containsOwn(Géneros)) > div > a > span")
+                .map { it.text() }
         }
     }
 
@@ -137,12 +138,12 @@ abstract class RavenManga : KeiSource() {
         SChapter.create().apply {
             setUrlWithoutDomain(element.attr("href"))
             name = element.selectFirst("div#name")?.text().orEmpty()
-            date_upload = element.selectFirst("time")?.text()?.let { parseRelativeDate(it) } ?: 0L
+            dateUpload = element.selectFirst("time")?.text()?.let { parseRelativeDate(it) } ?: 0L
         }
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        var document = client.get(baseUrl + chapter.url).asJsoup()
+        var document = client.get(baseUrl + chapter.url, Fetch.DOCUMENT).asJsoup()
         val form = document.selectFirst("form#redirectForm[method=post]")
         if (form != null) {
             val url = form.absUrl("action")
@@ -151,10 +152,10 @@ abstract class RavenManga : KeiSource() {
             form.select("input").forEach {
                 body.add(it.attr("name"), it.attr("value"))
             }
-            document = client.post(url, headers, body.build()).asJsoup()
+            document = client.post(url, headers, Fetch.DOCUMENT, body.build()).asJsoup()
         }
         return document.select("main.contenedor-imagen > section img[src], main > img[src]").mapIndexed { i, element ->
-            Page(i, imageUrl = element.absUrl("src"))
+            Page(i, imageUrl = element.absUrl("src").trim())
         }
     }
 

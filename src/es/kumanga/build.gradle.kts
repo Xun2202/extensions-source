@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "Kumanga"
-    versionCode = 0
+    versionCode = 6
     contentWarning = ContentWarning.MIXED
-    libVersion = "1.6"
 
     source {
         lang = "es"

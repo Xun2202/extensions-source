@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.en.oriyami
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.extractNextJs
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.string
@@ -28,9 +29,9 @@ abstract class OriYami : KeiSource() {
 
     private val apiHeaders get() = headersBuilder().set("Accept", "application/json").build()
 
-    override suspend fun getPopularManga(page: Int): MangasPage = fetchPagedList("popular-list", page)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = fetchPagedList("popular-list", page)
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = fetchPagedList("recently-updated", page)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = fetchPagedList("recently-updated", page)
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val url = API_URL.toHttpUrl().newBuilder().addPathSegments("mangas/browse/").apply {
@@ -39,7 +40,7 @@ abstract class OriYami : KeiSource() {
             addQueryParameter("page", page.toString())
             addQueryParameter("page_size", PAGE_SIZE)
         }.build()
-        val list = client.get(url, apiHeaders).parseAs<BrowseList>()
+        val list = client.get(url, apiHeaders, Fetch.XHR).parseAs<BrowseList>()
         return MangasPage(list.results.map { it.toSManga() }, list.next != null)
     }
 
@@ -52,7 +53,7 @@ abstract class OriYami : KeiSource() {
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/${typePath(manga.memo)}/${manga.url}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -65,7 +66,7 @@ abstract class OriYami : KeiSource() {
         )
     }
 
-    override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> = fetchDetails(manga.url).relations.map { it.toSManga() }
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> = fetchDetails(manga.url).relations.map { it.toSManga() }
 
     override fun getChapterUrl(chapter: SChapter): String = "$baseUrl/${typePath(chapter.memo)}/${chapter.url}"
 
@@ -77,11 +78,11 @@ abstract class OriYami : KeiSource() {
             .addPathSegment(chapter.memo[MEMO_NUMBER]!!.string)
             .addPathSegment("")
             .build()
-        return client.get(url, apiHeaders).parseAs<ChapterPages>().pages
+        return client.get(url, apiHeaders, Fetch.XHR).parseAs<ChapterPages>().pages
             .mapIndexed { index, page -> Page(index, imageUrl = page.imageUrl) }
     }
 
-    override suspend fun fetchFilterData(): JsonElement = client.get("$baseUrl/library")
+    override suspend fun fetchFilterData(): JsonElement = client.get("$baseUrl/library", Fetch.XHR)
         .extractNextJs<LibraryData> { it is JsonObject && "initialMeta" in it && "initialYears" in it }!!
         .toJsonElement()
 
@@ -108,7 +109,7 @@ abstract class OriYami : KeiSource() {
             .addQueryParameter("page", page.toString())
             .addQueryParameter("page_size", PAGE_SIZE)
             .build()
-        val list = client.get(url, apiHeaders).parseAs<PagedList>()
+        val list = client.get(url, apiHeaders, Fetch.XHR).parseAs<PagedList>()
         return MangasPage(list.results.map { it.toSManga() }, list.hasNext)
     }
 
@@ -118,7 +119,7 @@ abstract class OriYami : KeiSource() {
             .addPathSegment(slug)
             .addPathSegment("")
             .build()
-        return client.get(url, apiHeaders).parseAs()
+        return client.get(url, apiHeaders, Fetch.XHR).parseAs()
     }
 
     // the site routes every other type (Global-Manga) under /manga

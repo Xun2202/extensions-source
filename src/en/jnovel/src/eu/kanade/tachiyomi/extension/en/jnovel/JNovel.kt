@@ -4,16 +4,17 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
 import keiyoushi.lib.e4p.E4PInterceptor
 import keiyoushi.lib.e4p.E4PManifestReader
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.extractNextJs
 import keiyoushi.utils.firstInstance
@@ -51,16 +52,16 @@ abstract class JNovel :
         }
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$baseUrl/series".toHttpUrl().newBuilder()
             .addQueryParameter("type", "manga")
             .addQueryParameter("page", page.toString())
             .build()
 
-        return client.get(url, rscHeaders).toMangasPage()
+        return client.get(url, rscHeaders, Fetch.XHR).toMangasPage()
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val url = "$baseUrl/series".toHttpUrl().newBuilder().apply {
@@ -72,7 +73,7 @@ abstract class JNovel :
             addFilter("rentals", filters.firstInstance<RentalFilter>())
         }.build()
 
-        return client.get(url, rscHeaders).toMangasPage()
+        return client.get(url, rscHeaders, Fetch.XHR).toMangasPage()
     }
 
     private fun Response.toMangasPage(): MangasPage {
@@ -81,13 +82,13 @@ abstract class JNovel :
         return MangasPage(mangas, result?.seriesList?.hasNextPage() ?: false)
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val result = requireNotNull(client.get(getMangaUrl(manga), rscHeaders).extractNextJs<SeriesDetailsResponse>())
+        val result = requireNotNull(client.get(getMangaUrl(manga), rscHeaders, Fetch.XHR).extractNextJs<SeriesDetailsResponse>())
         val hideLocked = preferences.getBoolean(HIDE_LOCKED_PREF_KEY, false)
         val chapterList = result.volumes.flatMap { volume ->
             val owned = volume.volume?.owned == true
@@ -104,10 +105,10 @@ abstract class JNovel :
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val embedUrl = document.selectFirst("iframe[src^='$viewerUrl']")?.absUrl("src")
             ?: throw Exception("Log in via WebView and purchase this chapter to read.")
-        val manifestUrl = client.get("$embedUrl/info.json").parseAs<Manifest>().e4pManifest
+        val manifestUrl = client.get("$embedUrl/info.json", Fetch.XHR).parseAs<Manifest>().e4pManifest
         return manifestReader.extractPagesFromEncryptedManifest(manifestUrl.toHttpUrl())
     }
 

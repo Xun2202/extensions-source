@@ -2,16 +2,17 @@ package eu.kanade.tachiyomi.extension.vi.truyentvn
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.stringOrNull
@@ -53,17 +54,17 @@ abstract class TruyenTVN : KeiSource() {
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage = parseMangaPage(client.get(buildPagedUrl(popularPath, page)).asJsoup())
+    override suspend fun getPopularMangaList(page: Int): MangasPage = parseMangaPage(client.get(buildPagedUrl(popularPath, page), Fetch.DOCUMENT).asJsoup())
 
     // =============================== Latest ================================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = parseMangaPage(client.get(buildPagedUrl(latestPath, page)).asJsoup())
+    override suspend fun getLatestMangaList(page: Int): MangasPage = parseMangaPage(client.get(buildPagedUrl(latestPath, page), Fetch.DOCUMENT).asJsoup())
 
     // =============================== Search ================================
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         if (query.isNotBlank()) {
-            return parseAjaxSearch(client.post("$baseUrl$ajaxPath", ajaxHeaders, buildSearchBody(query)))
+            return parseAjaxSearch(client.post("$baseUrl$ajaxPath", ajaxHeaders, Fetch.XHR, buildSearchBody(query)))
         }
 
         val searchPath = if (page > 1) "/advanced-search/page/$page" else "/advanced-search"
@@ -87,7 +88,7 @@ abstract class TruyenTVN : KeiSource() {
             }
         }.build()
 
-        return parseMangaPage(client.get(url).asJsoup())
+        return parseMangaPage(client.get(url, Fetch.DOCUMENT).asJsoup())
     }
 
     private fun HttpUrl.Builder.addFilter(name: String, value: String) {
@@ -105,7 +106,7 @@ abstract class TruyenTVN : KeiSource() {
             SManga.create().apply {
                 title = series.title()
                 setUrlWithoutDomain(series.url())
-                thumbnail_url = series.thumbnail()
+                thumbnailUrl = series.thumbnail()
             }
         }
         return MangasPage(mangaList, false)
@@ -123,7 +124,7 @@ abstract class TruyenTVN : KeiSource() {
         }
 
         val manga = SManga.create().apply { setUrlWithoutDomain(mangaPath) }
-        return fetchMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga.apply {
+        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga().apply {
             initialized = true
         }
     }
@@ -132,7 +133,7 @@ abstract class TruyenTVN : KeiSource() {
 
     override fun getChapterUrl(chapter: SChapter): String = baseUrl + chapter.url
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -140,7 +141,7 @@ abstract class TruyenTVN : KeiSource() {
     ): SMangaUpdate {
         val cachedMangaId = manga.memo["mangaId"]?.stringOrNull
         val document = if (fetchDetails || (fetchChapters && cachedMangaId == null)) {
-            client.get(getMangaUrl(manga)).asJsoup()
+            client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         } else {
             null
         }
@@ -161,9 +162,9 @@ abstract class TruyenTVN : KeiSource() {
         return SManga.create().apply {
             setUrlWithoutDomain(manga.url)
             title = document.selectFirst("h1")!!.text()
-            thumbnail_url = thumbnailFromFirstChapter ?: fallbackThumbnail
+            thumbnailUrl = thumbnailFromFirstChapter ?: fallbackThumbnail
             author = parseAuthor(document)
-            genre = document.select("#genres-tags-container a[href]").joinToString { it.text() }
+            genres = document.select("#genres-tags-container a[href]").map { it.text() }
             status = parseStatus(document.selectFirst("span:has(i[title='Trạng thái'])")?.text())
             description = document.selectFirst("#synopsisText")?.text()
             mangaId?.let { memo = manga.memo.withMangaId(it) }
@@ -176,12 +177,12 @@ abstract class TruyenTVN : KeiSource() {
             ?: document.selectFirst("span:has(i[title='Tác Giả'])")?.text()
     }
 
-    private fun parseStatus(statusText: String?): Int {
-        val status = statusText?.lowercase() ?: return SManga.UNKNOWN
+    private fun parseStatus(statusText: String?): SManga.Status {
+        val status = statusText?.lowercase() ?: return SManga.Status.UNKNOWN
         return when {
-            "đang tiến hành" in status || "đang cập nhật" in status -> SManga.ONGOING
-            "hoàn thành" in status -> SManga.COMPLETED
-            else -> SManga.UNKNOWN
+            "đang tiến hành" in status || "đang cập nhật" in status -> SManga.Status.ONGOING
+            "hoàn thành" in status -> SManga.Status.COMPLETED
+            else -> SManga.Status.UNKNOWN
         }
     }
 
@@ -214,7 +215,7 @@ abstract class TruyenTVN : KeiSource() {
                             chapterElement.selectFirst("h3")!!.text()
                         }
                         setUrlWithoutDomain(chapterElement.absUrl("href"))
-                        date_upload = parseChapterDate(
+                        dateUpload = parseChapterDate(
                             chapterElement.selectFirst("div.absolute.top-2.left-2 span, span.text-white")?.text(),
                         )
                     }
@@ -237,7 +238,7 @@ abstract class TruyenTVN : KeiSource() {
             .add("per_page", perPage.toString())
             .build()
 
-        return client.post("$baseUrl$ajaxPath", ajaxHeaders, formBody)
+        return client.post("$baseUrl$ajaxPath", ajaxHeaders, Fetch.XHR, formBody)
             .parseAs<ChaptersAjaxResponseDto>()
             .data()
     }
@@ -281,7 +282,7 @@ abstract class TruyenTVN : KeiSource() {
     // ================================ Pages ================================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val images = document.select("main.webtoon-mode img.page-image")
             .ifEmpty { document.select("#webtoonContainer img.page-image, #webtoonContainer img") }
 
@@ -297,7 +298,7 @@ abstract class TruyenTVN : KeiSource() {
     override val supportsFilterFetching get() = true
 
     override suspend fun fetchFilterData(): JsonElement {
-        val document = client.get("$baseUrl/advanced-search").asJsoup()
+        val document = client.get("$baseUrl/advanced-search", Fetch.DOCUMENT).asJsoup()
         val categories = document.select("select[name=category] option[value]")
             .mapNotNull { option ->
                 val slug = option.attr("value").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
@@ -319,8 +320,8 @@ abstract class TruyenTVN : KeiSource() {
 
     override val supportsRelatedMangas get() = true
 
-    override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> {
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         return document.select("#similar-series div.comic-card > a[href$='.html']")
             .map { parseMangaElement(it) }
             .distinctBy { it.url }
@@ -342,7 +343,7 @@ abstract class TruyenTVN : KeiSource() {
             }
         }
         setUrlWithoutDomain(mangaElement.absUrl("href"))
-        thumbnail_url = mangaElement.selectFirst("img")?.extractImageUrl()
+        thumbnailUrl = mangaElement.selectFirst("img")?.extractImageUrl()
     }
 
     private fun Element.extractImageUrl(): String = absUrl("src").ifEmpty { absUrl("data-src") }

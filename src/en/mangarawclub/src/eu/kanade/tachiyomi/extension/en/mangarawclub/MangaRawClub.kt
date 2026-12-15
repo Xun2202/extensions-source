@@ -4,20 +4,19 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParseDateTime
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -47,10 +46,10 @@ abstract class MangaRawClub :
     private fun nsfw() = preferences.getBoolean(PREF_HIDE_NSFW, false)
 
     // ============================== Popular ==============================
-    override suspend fun getPopularManga(page: Int): MangasPage = browseMangaList("$baseUrl/browse-comics/data/?page=$page&sort=popular_all_time&safe_mode=${if (nsfw()) "1" else "0"}".toHttpUrl())
+    override suspend fun getPopularMangaList(page: Int): MangasPage = browseMangaList("$baseUrl/browse-comics/data/?page=$page&sort=popular_all_time&safe_mode=${if (nsfw()) "1" else "0"}".toHttpUrl())
 
     // ============================== Latest ===============================
-    override suspend fun getLatestUpdates(page: Int): MangasPage = browseMangaList("$baseUrl/browse-comics/data/?page=$page&sort=latest&safe_mode=${if (nsfw()) "1" else "0"}".toHttpUrl())
+    override suspend fun getLatestMangaList(page: Int): MangasPage = browseMangaList("$baseUrl/browse-comics/data/?page=$page&sort=latest&safe_mode=${if (nsfw()) "1" else "0"}".toHttpUrl())
 
     // ============================== Search ===============================
     override fun getFilterList(data: JsonElement?): FilterList = getFilters()
@@ -63,11 +62,11 @@ abstract class MangaRawClub :
                 addQueryParameter("results", page.toString())
             }.build()
 
-            val document = client.get(url).asJsoup()
+            val document = client.get(url, Fetch.DOCUMENT).asJsoup()
             val mangas = document.select(".novel-item").map { element ->
                 SManga.create().apply {
                     title = element.selectFirst(".novel-title")!!.text()
-                    thumbnail_url = element.selectFirst(".novel-cover img")?.let {
+                    thumbnailUrl = element.selectFirst(".novel-cover img")?.let {
                         it.absUrl("data-src").ifEmpty { it.absUrl("src") }
                     }
                     setUrlWithoutDomain(element.selectFirst("a")!!.absUrl("href"))
@@ -135,7 +134,7 @@ abstract class MangaRawClub :
     }
 
     private suspend fun browseMangaList(url: HttpUrl): MangasPage {
-        val data = client.get(url).parseAs<Dto>()
+        val data = client.get(url, Fetch.XHR).parseAs<Dto>()
         val document = Jsoup.parseBodyFragment(data.html, baseUrl)
         val mangas = document.select(".comic-card").map { searchMangaFromElement(it) }
 
@@ -144,27 +143,25 @@ abstract class MangaRawClub :
 
     private fun searchMangaFromElement(element: Element): SManga = SManga.create().apply {
         title = element.selectFirst(".comic-card__title a")!!.text()
-        thumbnail_url = element.selectFirst(".comic-card__cover img")?.let {
+        thumbnailUrl = element.selectFirst(".comic-card__cover img")?.let {
             it.absUrl("data-src").ifEmpty { it.absUrl("src") }
         }
         setUrlWithoutDomain(element.selectFirst("a")!!.absUrl("href"))
     }
 
     // ============================== Details ==============================
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val details = if (fetchDetails) async { fetchMangaDetails(manga) } else null
-        val chapterList = if (fetchChapters) async { fetchChapterList(manga) } else null
-
-        SMangaUpdate(details?.await() ?: manga, chapterList?.await() ?: chapters)
-    }
+    ): SMangaUpdate = SMangaUpdate(
+        manga = { if (fetchDetails) fetchMangaDetails(manga) else manga },
+        chapters = { if (fetchChapters) fetchChapterList(manga) else chapters },
+    )
 
     private suspend fun fetchMangaDetails(manga: SManga): SManga = SManga.create().apply {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         document.selectFirst(".novel-header") ?: throw Exception("Page not found")
 
         url = manga.url
@@ -183,19 +180,19 @@ abstract class MangaRawClub :
             }
         }
 
-        genre = document.select(".categories a[href*=genre]").joinToString {
+        genres = document.select(".categories a[href*=genre]").map {
             it.ownText().split(" ").joinToString(" ") { word ->
                 word.lowercase().replaceFirstChar { c -> c.uppercase() }
             }
         }
 
         status = when {
-            document.selectFirst("div.header-stats strong.completed") != null -> SManga.COMPLETED
-            document.selectFirst("div.header-stats strong.ongoing") != null -> SManga.ONGOING
-            else -> SManga.UNKNOWN
+            document.selectFirst("div.header-stats strong.completed") != null -> SManga.Status.COMPLETED
+            document.selectFirst("div.header-stats strong.ongoing") != null -> SManga.Status.ONGOING
+            else -> SManga.Status.UNKNOWN
         }
 
-        thumbnail_url = document.selectFirst(".cover img")?.let {
+        thumbnailUrl = document.selectFirst(".cover img")?.let {
             it.absUrl("data-src").ifEmpty { it.absUrl("src") }
         }
     }
@@ -217,7 +214,7 @@ abstract class MangaRawClub :
 
     // ============================= Chapters ==============================
     private suspend fun fetchChapterList(manga: SManga): List<SChapter> {
-        val document = client.get(baseUrl + manga.url + "all-chapters/").asJsoup()
+        val document = client.get(baseUrl + manga.url + "all-chapters/", Fetch.DOCUMENT).asJsoup()
         return document.select("ul.chapter-list > li").map { element ->
             SChapter.create().apply {
                 setUrlWithoutDomain(element.selectFirst("a")!!.absUrl("href"))
@@ -225,7 +222,7 @@ abstract class MangaRawClub :
                 val chapterName = element.selectFirst(".chapter-title, .chapter-number")!!.ownText().removeSuffix("-eng-li")
                 name = "Chapter $chapterName"
 
-                date_upload = parseChapterDate(element.selectFirst(".chapter-update")?.attr("datetime"))
+                dateUpload = parseChapterDate(element.selectFirst(".chapter-update")?.attr("datetime"))
             }
         }
     }
@@ -238,7 +235,7 @@ abstract class MangaRawClub :
 
     // =============================== Pages ===============================
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         return document.select("#chapter-reader img")
             .filterNot { it.absUrl("src").contains("credits-mgeko.png") }
             .mapIndexed { i, img ->

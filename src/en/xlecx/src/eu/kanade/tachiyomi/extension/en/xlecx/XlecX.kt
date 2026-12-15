@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.en.xlecx
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
 import okhttp3.HttpUrl
@@ -45,15 +46,15 @@ abstract class XlecX : KeiSource() {
     }
 
     // Popular
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val pageStr = if (page > 1) "page/$page/" else ""
-        return parseMangasPage(client.get("$baseUrl/f/sort=news_read/order=desc/$pageStr"))
+        return parseMangasPage(client.get("$baseUrl/f/sort=news_read/order=desc/$pageStr", Fetch.DOCUMENT))
     }
 
     // Latest
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val pageStr = if (page > 1) "page/$page/" else ""
-        return parseMangasPage(client.get("$baseUrl/f/sort=date/order=desc/$pageStr"))
+        return parseMangasPage(client.get("$baseUrl/f/sort=date/order=desc/$pageStr", Fetch.DOCUMENT))
     }
 
     // Search
@@ -66,7 +67,7 @@ abstract class XlecX : KeiSource() {
             .addQueryParameter("story", query)
             .build()
 
-        return parseMangasPage(client.get(url))
+        return parseMangasPage(client.get(url, Fetch.DOCUMENT))
     }
 
     private fun parseMangasPage(response: Response): MangasPage {
@@ -84,7 +85,7 @@ abstract class XlecX : KeiSource() {
 
         val img = element.selectFirst("img")!!
         title = img.attr("alt")
-        thumbnail_url = img.absUrl("src")
+        thumbnailUrl = img.absUrl("src")
     }
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
@@ -95,7 +96,7 @@ abstract class XlecX : KeiSource() {
         }
 
         return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false)
-            .manga
+            .manga()
             .apply {
                 initialized = true
                 this.url = url.encodedPath
@@ -103,22 +104,22 @@ abstract class XlecX : KeiSource() {
     }
 
     // Updates
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(baseUrl + manga.url).asJsoup()
+        val document = client.get(baseUrl + manga.url, Fetch.DOCUMENT).asJsoup()
 
         val manga = SManga.create().apply {
             url = manga.url
             title = document.selectFirst("h1")!!.text()
-            artist = document.subInfoLinks("Artist:")
-            author = document.subInfoLinks("Group:")
-            genre = document.subInfoLinks("Tags:")
+            artist = document.subInfoLinks("Artist:").joinToString().ifEmpty { null }
+            author = document.subInfoLinks("Group:").joinToString().ifEmpty { null }
+            genres = document.subInfoLinks("Tags:")
             // TODO: document.subInfoLinks("Parody:")
-            thumbnail_url = document.selectFirst("meta[property=og:image]")?.absUrl("content")
+            thumbnailUrl = document.selectFirst("meta[property=og:image]")?.absUrl("content")
         }
 
         val script = document.selectFirst("script[type=application/ld+json]")?.data() ?: throw Exception("JSON-LD data not found")
@@ -129,20 +130,19 @@ abstract class XlecX : KeiSource() {
             SChapter.create().apply {
                 url = manga.url
                 name = "Chapter"
-                date_upload = Instant.parseOrNull(book.dateModified ?: book.datePublished)?.toEpochMilliseconds() ?: 0L
-                chapter_number = 1f
+                dateUpload = Instant.parseOrNull(book.dateModified ?: book.datePublished)?.toEpochMilliseconds() ?: 0L
+                chapterNumber = 1f
             },
         )
 
         return SMangaUpdate(manga, chapters)
     }
 
-    private fun Element.subInfoLinks(label: String): String? = select(".page__subinfo-item > div:not([class]):contains($label) ~ a")
-        ?.joinToString { it.text() }
+    private fun Element.subInfoLinks(label: String): List<String> = select(".page__subinfo-item > div:not([class]):contains($label) ~ a").map { it.text() }
 
     // Pages
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(baseUrl + chapter.url).asJsoup()
+        val document = client.get(baseUrl + chapter.url, Fetch.DOCUMENT).asJsoup()
 
         // 'Full size' tab
         document.select("#content-2 > .imagegall23 > img").mapIndexed { index, element ->

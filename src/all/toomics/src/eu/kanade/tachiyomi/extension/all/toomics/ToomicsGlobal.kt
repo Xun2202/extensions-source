@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.all.toomics
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParseDate
@@ -60,11 +61,11 @@ abstract class ToomicsGlobal : KeiSource() {
 
     // ================================== Popular =======================================
 
-    override suspend fun getPopularManga(page: Int): MangasPage = parseMangaList(client.get("$baseUrl/$siteLang/webtoon/ranking").asJsoup())
+    override suspend fun getPopularMangaList(page: Int): MangasPage = parseMangaList(client.get("$baseUrl/$siteLang/webtoon/ranking", Fetch.DOCUMENT).asJsoup())
 
     // ================================== Latest =======================================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = parseMangaList(client.get("$baseUrl/$siteLang/webtoon/new_comics").asJsoup())
+    override suspend fun getLatestMangaList(page: Int): MangasPage = parseMangaList(client.get("$baseUrl/$siteLang/webtoon/new_comics", Fetch.DOCUMENT).asJsoup())
 
     private fun parseMangaList(document: Document): MangasPage {
         val mangas = document.select("li > div.visual a:has(img)").mapNotNull { element ->
@@ -72,7 +73,7 @@ abstract class ToomicsGlobal : KeiSource() {
 
             SManga.create().apply {
                 this.title = title
-                thumbnail_url = element.selectFirst("img")?.let { img ->
+                thumbnailUrl = element.selectFirst("img")?.let { img ->
                     if (img.hasAttr("data-original")) {
                         img.attr("data-original")
                     } else {
@@ -92,7 +93,7 @@ abstract class ToomicsGlobal : KeiSource() {
         val formBody = FormBody.Builder()
             .add("toonData", query)
             .build()
-        val searchDto = client.post("$baseUrl/$siteLang/webtoon/ajax_search", body = formBody).parseAs<SearchDto>()
+        val searchDto = client.post("$baseUrl/$siteLang/webtoon/ajax_search", fetch = Fetch.XHR, body = formBody).parseAs<SearchDto>()
         val document = Jsoup.parseBodyFragment(searchDto.content.clearHtml(), baseUrl)
         val mangas = document.select("#search-list-items li").mapNotNull { element ->
             val title = element.selectFirst("strong")?.text() ?: return@mapNotNull null
@@ -100,7 +101,7 @@ abstract class ToomicsGlobal : KeiSource() {
 
             SManga.create().apply {
                 this.title = title
-                thumbnail_url = element.selectFirst("img")?.absUrl("src")
+                thumbnailUrl = element.selectFirst("img")?.absUrl("src")
 
                 val href = anchor.attr("href").substringAfter("Base.setFamilyMode('N', '").substringBefore("'")
                 val url = when {
@@ -116,13 +117,13 @@ abstract class ToomicsGlobal : KeiSource() {
 
     // ================================== Manga Details ================================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         val header = document.selectFirst("#glo_contents section.relative:has(img[src*=thumb])")
             ?: throw Exception("Could not find manga details header")
@@ -138,9 +139,9 @@ abstract class ToomicsGlobal : KeiSource() {
 
             val genres = header.selectFirst("h2 + div li:nth-child(2)")?.text()?.split("·").orEmpty()
             val tags = header.select("a[data-tag-name]").map { it.attr("data-tag-name") }
-            genre = (genres + tags).map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString()
+            this.genres = (genres + tags).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             description = header.selectFirst(".break-noraml.text-xs")?.text()
-            thumbnail_url = document.selectFirst("head meta[property='og:image']")?.attr("content")
+            thumbnailUrl = document.selectFirst("head meta[property='og:image']")?.attr("content")
         }
 
         // coin-type1 - free chapter, coin-type6 - already read chapter
@@ -152,9 +153,9 @@ abstract class ToomicsGlobal : KeiSource() {
 
             SChapter.create().apply {
                 name = "$numText$title"
-                chapter_number = num.toFloatOrNull() ?: -1f
-                date_upload = dateFormat.tryParseDate(element.selectFirst("div.cell-time time")?.text())
-                scanlator = "Toomics"
+                chapterNumber = num.toFloatOrNull() ?: -1f
+                dateUpload = dateFormat.tryParseDate(element.selectFirst("div.cell-time time")?.text())
+                scanlators = listOf("Toomics")
                 url = link.substringAfter("href='").substringBefore("'")
             }
         }.reversed()
@@ -165,11 +166,11 @@ abstract class ToomicsGlobal : KeiSource() {
     // ================================== Pages ========================================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        var document = client.get(getChapterUrl(chapter)).asJsoup()
+        var document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         if (document.selectFirst("div.section_age_verif") != null) {
             // Same request the site's "Yes, I'm over 18" button makes; stores adult display mode in the session
-            client.get("$baseUrl/$siteLang/index/set_display/?display=A&return=%2F$siteLang").close()
-            document = client.get(getChapterUrl(chapter)).asJsoup()
+            client.get("$baseUrl/$siteLang/index/set_display/?display=A&return=%2F$siteLang", Fetch.DOCUMENT).close()
+            document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
             if (document.selectFirst("div.section_age_verif") != null) {
                 throw Exception("Verify age via WebView")
             }
@@ -181,7 +182,7 @@ abstract class ToomicsGlobal : KeiSource() {
             .mapIndexed { i, el -> Page(i, url, imageUrl = el.attr("data-src")) }
     }
 
-    override fun imageRequest(page: Page): Request = super.imageRequest(page).newBuilder()
+    override fun getImageRequest(page: Page): Request = super.getImageRequest(page).newBuilder()
         .header("Referer", page.url)
         .build()
 

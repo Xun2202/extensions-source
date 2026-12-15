@@ -8,10 +8,12 @@ keiyoushi {
     name = "NetTruyenS (unoriginal)"
     versionCode = 1
     contentWarning = ContentWarning.MIXED
-    libVersion = "1.6"
+    theme = "wpcomics"
 
     source {
         lang = "vi"
-        baseUrl = "https://nettruyen14s.com"
+        baseUrl {
+            custom("https://nettruyen17s.com")
+        }
     }
 }

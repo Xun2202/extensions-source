@@ -2,15 +2,16 @@ package eu.kanade.tachiyomi.extension.ja.zerosumonline
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.parseAsProto
 import kotlinx.serialization.json.JsonElement
@@ -25,16 +26,16 @@ abstract class ZerosumOnline : KeiSource() {
 
     override val supportsLatest = false
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$apiUrl/list".toHttpUrl().newBuilder()
             .addQueryParameter("category", "series")
             .addQueryParameter("sort", "date")
             .build()
 
-        return client.get(url).toMangasPage()
+        return client.get(url, Fetch.XHR).toMangasPage()
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val sort = filters.firstInstance<SelectFilter>().value
@@ -49,7 +50,7 @@ abstract class ZerosumOnline : KeiSource() {
             }
         }.build()
 
-        return client.get(url).toMangasPage()
+        return client.get(url, Fetch.XHR).toMangasPage()
     }
 
     private fun Response.toMangasPage(): MangasPage {
@@ -58,7 +59,7 @@ abstract class ZerosumOnline : KeiSource() {
         return MangasPage(mangas, false)
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -68,7 +69,7 @@ abstract class ZerosumOnline : KeiSource() {
             .addQueryParameter("tag", manga.url.substringAfterLast("/"))
             .build()
 
-        val details = client.get(url).parseAsProto<TitleDetailView>()
+        val details = client.get(url, Fetch.XHR).parseAsProto<TitleDetailView>()
         return SMangaUpdate(
             details.title.toSManga(),
             details.chapters.map { it.toSChapter(details.title.slug) },
@@ -81,7 +82,7 @@ abstract class ZerosumOnline : KeiSource() {
             .addQueryParameter("chapter_id", id)
             .build()
 
-        val result = client.post(url, ByteArray(0).toRequestBody()).parseAsProto<ViewerView>()
+        val result = client.post(url, Fetch.XHR, ByteArray(0).toRequestBody()).parseAsProto<ViewerView>()
         return result.pages
             .filter { it.url.isNotEmpty() }
             .mapIndexed { i, img ->

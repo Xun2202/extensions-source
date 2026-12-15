@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "Desu"
-    versionCode = 34
+    versionCode = 37
     contentWarning = ContentWarning.MIXED
-    libVersion = "1.6"
 
     source {
         baseUrl {

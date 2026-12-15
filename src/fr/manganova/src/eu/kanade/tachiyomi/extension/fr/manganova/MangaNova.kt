@@ -1,17 +1,16 @@
 package eu.kanade.tachiyomi.extension.fr.manganova
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.parseAs
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -32,11 +31,12 @@ abstract class MangaNova : KeiSource() {
     }
 
     // Popular
-    override suspend fun getPopularManga(page: Int) = parseSearch(client.get("$apiUrl/catalogue/"))
+    override suspend fun getPopularMangaList(page: Int) = parseSearch(client.get("$apiUrl/catalogue/", Fetch.XHR))
 
     // Latest
-    override suspend fun getLatestUpdates(page: Int) = client.get(
+    override suspend fun getLatestMangaList(page: Int) = client.get(
         "$apiUrl/catalogue/",
+        Fetch.XHR,
     ).parseAs<Catalogue>().newSeries.map {
         it.toDetailedSManga()
     }.let { MangasPage(it, false) }
@@ -50,6 +50,7 @@ abstract class MangaNova : KeiSource() {
         val slug = url.pathSegments[1]
         val catalogue = client.get(
             "$apiUrl/catalogue/",
+            Fetch.XHR,
         ).parseAs<Catalogue>()
         return catalogue.series.find {
             it.slug == slug
@@ -62,7 +63,7 @@ abstract class MangaNova : KeiSource() {
         } else {
             "$apiUrl/catalogue/"
         }
-        return parseSearch(client.get(url), query)
+        return parseSearch(client.get(url, Fetch.XHR), query)
     }
 
     private fun parseSearch(
@@ -85,26 +86,22 @@ abstract class MangaNova : KeiSource() {
     }
 
     // MangaUpdate
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val details = async {
-            if (fetchDetails) getMangaDetails(manga) else manga
-        }
-        val chapterList = async {
-            if (fetchChapters) getChapterList(manga) else chapters
-        }
-        SMangaUpdate(details.await(), chapterList.await())
-    }
+    ): SMangaUpdate = SMangaUpdate(
+        manga = { if (fetchDetails) getMangaDetails(manga) else manga },
+        chapters = { if (fetchChapters) getChapterList(manga) else chapters },
+    )
 
     // Details
     private suspend fun getMangaDetails(manga: SManga): SManga {
         val slug = manga.url.slug()
         val catalogue = client.get(
             "$apiUrl/catalogue/",
+            Fetch.XHR,
         ).parseAs<Catalogue>()
         val series = catalogue.series
         val serie = series.find { it.slug == slug }
@@ -116,7 +113,7 @@ abstract class MangaNova : KeiSource() {
     // Chapters
     private suspend fun getChapterList(manga: SManga): List<SChapter> {
         val slug = manga.url.slug()
-        val response = client.get("$apiUrl/mangas/$slug")
+        val response = client.get("$apiUrl/mangas/$slug", Fetch.XHR)
         val serie = response.parseAs<DetailedSerieContainer>().serie
         val categories = serie.chapitres
         val chapterList = mutableListOf<SChapter>()
@@ -129,21 +126,21 @@ abstract class MangaNova : KeiSource() {
                 val chapter = SChapter.create().apply {
                     name = category.title + " - " + chapter.title + " - " + chapter.subTitle
                     setUrlWithoutDomain("$baseUrl/lecture-en-ligne/${serie.slug}/chapitre/${chapter.number}")
-                    chapter_number = chapter.number
-                    date_upload = currentEpoch + (chapter.availableTime * 1000L)
+                    chapterNumber = chapter.number
+                    dateUpload = currentEpoch + (chapter.availableTime * 1000L)
                 }
                 chapterList.add(chapter)
             }
         }
 
-        return chapterList.sortedByDescending { it.chapter_number }
+        return chapterList.sortedByDescending { it.chapterNumber }
     }
 
     // Pages
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val slug = chapter.url.slug()
         val chapterNumber = chapter.url.number()
-        val response = client.get("$apiUrl/mangas/$slug/chapitres/$chapterNumber")
+        val response = client.get("$apiUrl/mangas/$slug/chapitres/$chapterNumber", Fetch.XHR)
 
         val images = response.parseAs<ChapterDetails>().images
         return images.map { pageData ->

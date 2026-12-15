@@ -4,9 +4,11 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import eu.kanade.tachiyomi.multisrc.mangathemesia.MangaThemesia
-import eu.kanade.tachiyomi.network.await
-import eu.kanade.tachiyomi.source.model.Page
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
+import keiyoushi.network.call
+import keiyoushi.network.fetch
+import keiyoushi.source.model.Page
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -41,8 +43,8 @@ abstract class Hijala : MangaThemesia() {
         val pieceBitmaps = runBlocking {
             listOf(leftPieceUrl, rightPieceUrl).map { pieceUrl ->
                 async(Dispatchers.IO) {
-                    val pieceRequest = request.newBuilder().url(pieceUrl).build()
-                    client.newCall(pieceRequest).await().use { response ->
+                    val pieceRequest = request.newBuilder().url(pieceUrl).fetch(Fetch.IMAGE).build()
+                    client.call(pieceRequest, ensureSuccess = false).use { response ->
                         response.body.use { body ->
                             BitmapFactory.decodeStream(body.byteStream())
                                 ?: throw Exception("Failed to decode $pieceUrl")

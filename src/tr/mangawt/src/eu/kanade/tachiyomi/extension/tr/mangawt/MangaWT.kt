@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.tr.mangawt
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getLongOrNull
 import keiyoushi.utils.getString
@@ -28,9 +29,9 @@ abstract class MangaWT : KeiSource() {
         rateLimit(2)
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = mangaList(page, sort = "popular")
+    override suspend fun getPopularMangaList(page: Int): MangasPage = mangaList(page, sort = "popular")
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = mangaList(page, sort = "updated")
+    override suspend fun getLatestMangaList(page: Int): MangasPage = mangaList(page, sort = "updated")
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val sort = filters.firstInstanceOrNull<SortFilter>()?.toUriPart() ?: "popular"
@@ -65,7 +66,7 @@ abstract class MangaWT : KeiSource() {
             addQueryParameter("limit", PAGE_SIZE.toString())
         }.build()
 
-        val response = client.get(url).parseAs<MangaListResponse>()
+        val response = client.get(url, Fetch.XHR).parseAs<MangaListResponse>()
         return MangasPage(response.mangas.map { it.toSManga() }, response.page < response.pages)
     }
 
@@ -75,14 +76,14 @@ abstract class MangaWT : KeiSource() {
         }
         val slug = url.pathSegments.getOrNull(1)?.takeIf { it.isNotBlank() } ?: return null
         val manga = SManga.create().apply { this.url = slug }
-        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
     }
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/manga/${manga.url}"
 
     override fun getChapterUrl(chapter: SChapter): String = "$baseUrl/manga/${chapter.memo.getString("slug")}/chapter/${chapter.memo.getString("number")}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -90,7 +91,7 @@ abstract class MangaWT : KeiSource() {
     ): SMangaUpdate {
         // Entries from the old Madara-based version store "/manga/<slug>/" as the url.
         val slug = manga.url.trim('/').substringAfterLast('/')
-        val details = client.get("$apiUrl/mangas/slug/$slug").parseAs<MangaDto>()
+        val details = client.get("$apiUrl/mangas/slug/$slug", Fetch.XHR).parseAs<MangaDto>()
         return SMangaUpdate(
             details.toSManga(),
             details.chapters
@@ -106,7 +107,7 @@ abstract class MangaWT : KeiSource() {
             throw Exception("Bölüm kilitli, henüz yayınlanmadı")
         }
         val url = "$apiUrl/mangas/${chapter.memo.getString("mangaId")}/chapters/${chapter.memo.getString("number")}/pages"
-        return client.get(url).parseAs<PageListResponse>().pages
+        return client.get(url, Fetch.XHR).parseAs<PageListResponse>().pages
             .sortedBy { it.pageNumber }
             .mapIndexed { index, page ->
                 Page(index, imageUrl = page.signedUrl)

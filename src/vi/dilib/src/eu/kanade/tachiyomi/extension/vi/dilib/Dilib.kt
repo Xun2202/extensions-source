@@ -1,16 +1,17 @@
 package eu.kanade.tachiyomi.extension.vi.dilib
 
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.DEFAULT_CACHE_CONTROL
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import kotlinx.serialization.json.JsonElement
@@ -29,19 +30,19 @@ abstract class Dilib : KeiSource() {
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$baseUrl$searchPath".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
             .addQueryParameter("media", bookType)
             .addQueryParameter("sort", popularOrder)
             .build()
 
-        return parseBrowsePage(client.get(url))
+        return parseBrowsePage(client.get(url, Fetch.DOCUMENT))
     }
 
     // ============================== Latest ================================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getPopularManga(page)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getPopularMangaList(page)
 
     // ============================== Search ================================
 
@@ -79,7 +80,7 @@ abstract class Dilib : KeiSource() {
             }
             .build()
 
-        return parseBrowsePage(client.get(url))
+        return parseBrowsePage(client.get(url, Fetch.DOCUMENT))
     }
 
     // ============================== Manga List ============================
@@ -93,7 +94,7 @@ abstract class Dilib : KeiSource() {
             SManga.create().apply {
                 setUrlWithoutDomain(mangaLink.absUrl("href"))
                 title = mangaTitle
-                thumbnail_url = element.selectFirst(".block_product_thumbnail img")?.let { img ->
+                thumbnailUrl = element.selectFirst(".block_product_thumbnail img")?.let { img ->
                     img.absUrl("data-src").ifEmpty { img.absUrl("src") }
                 }
             }
@@ -123,16 +124,16 @@ abstract class Dilib : KeiSource() {
             setUrlWithoutDomain(detailPath)
         }
 
-        return fetchMangaUpdate(manga, emptyList(), true, false).manga
+        return getMangaUpdate(manga, emptyList(), true, false).manga()
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(
             manga = parseMangaDetails(document, manga),
             chapters = if (fetchChapters) parseChapterList(document) else chapters,
@@ -147,12 +148,11 @@ abstract class Dilib : KeiSource() {
         val updateTime = updateTimeValue?.let { "Cập nhật lúc: $it" }
 
         title = document.selectFirst("div#primary h1")!!.text()
-        thumbnail_url = document.selectFirst("div#primary .size-shop_catalog img")
+        thumbnailUrl = document.selectFirst("div#primary .size-shop_catalog img")
             ?.absUrl("src")
             ?.normalizeImageUrl()
-        genre = document.select("fieldset#pdf a.button2")
-            .joinToString { it.text() }
-            .ifEmpty { null }
+        genres = document.select("fieldset#pdf a.button2")
+            .map { it.text() }
         author = document.selectFirst("div#primary h1 + p")?.text()
         description = listOfNotNull(updateTime, subtitle, intro)
             .joinToString("\n\n")
@@ -160,11 +160,11 @@ abstract class Dilib : KeiSource() {
         status = parseStatus(document.selectFirst("p:contains(Tình trạng)")?.ownText())
     }
 
-    private fun parseStatus(statusText: String?): Int = when {
-        statusText == null -> SManga.UNKNOWN
-        "đang cập nhật" in statusText.lowercase() -> SManga.ONGOING
-        "hoàn thành" in statusText.lowercase() -> SManga.COMPLETED
-        else -> SManga.UNKNOWN
+    private fun parseStatus(statusText: String?): SManga.Status = when {
+        statusText == null -> SManga.Status.UNKNOWN
+        "đang cập nhật" in statusText.lowercase() -> SManga.Status.ONGOING
+        "hoàn thành" in statusText.lowercase() -> SManga.Status.COMPLETED
+        else -> SManga.Status.UNKNOWN
     }
 
     // ============================== Chapters ==============================
@@ -177,7 +177,7 @@ abstract class Dilib : KeiSource() {
         if (readUrl.isNullOrEmpty()) return emptyList()
 
         val baseChapterPath = readUrl.substringBefore("-chap-")
-        val chapterDocument = client.get(readUrl).asJsoup()
+        val chapterDocument = client.get(readUrl, Fetch.DOCUMENT).asJsoup()
         val options = chapterDocument.select("select option")
 
         return options.mapNotNull { option ->
@@ -199,16 +199,20 @@ abstract class Dilib : KeiSource() {
             .reversed()
     }
 
-    override fun imageRequest(page: Page): Request {
+    override fun getImageRequest(page: Page): Request {
         val imageHeaders = headers.newBuilder()
             .set("Referer", page.url)
             .build()
-        return GET(page.imageUrl!!, imageHeaders)
+        return Request.Builder()
+            .url(page.imageUrl!!)
+            .headers(imageHeaders)
+            .cacheControl(DEFAULT_CACHE_CONTROL)
+            .build()
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val chapterUrl = getChapterUrl(chapter)
-        val document = client.get(chapterUrl).asJsoup()
+        val document = client.get(chapterUrl, Fetch.DOCUMENT).asJsoup()
         val images = document.select("div#primary > img.border")
 
         return images.mapIndexedNotNull { index, element ->

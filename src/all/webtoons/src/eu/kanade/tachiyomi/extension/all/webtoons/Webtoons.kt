@@ -3,26 +3,31 @@ package eu.kanade.tachiyomi.extension.all.webtoons
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
+import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
 import keiyoushi.lib.textinterceptor.TextInterceptor
 import keiyoushi.lib.textinterceptor.TextInterceptorHelper
+import keiyoushi.network.Fetch
 import keiyoushi.network.addCookie
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -47,7 +52,6 @@ abstract class Webtoons :
     private val mobileHeaders: Headers
         get() = headersBuilder()
             .set("Referer", "$mobileUrl/")
-            .removeAll("Origin")
             .build()
 
     override val supportRelatedMangasBySearch = true
@@ -77,7 +81,7 @@ abstract class Webtoons :
 
     private val preferences by getPreferencesLazy()
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val ranking = when (page) {
             1 -> "trending"
             2 -> "popular"
@@ -86,7 +90,7 @@ abstract class Webtoons :
             else -> throw Exception("page > 4 not available")
         }
 
-        val document = client.get("$baseUrl/$langCode/ranking/$ranking").asJsoup()
+        val document = client.get("$baseUrl/$langCode/ranking/$ranking", Fetch.DOCUMENT).asJsoup()
         val entries = document.select(".webtoon_list li a")
             .map(::mangaFromElement)
 
@@ -95,11 +99,11 @@ abstract class Webtoons :
 
     private fun mangaFromElement(element: Element): SManga = SManga.create().apply {
         setUrlWithoutDomain(element.absUrl("href"))
-        title = element.selectFirst(".title")!!.text()
-        thumbnail_url = element.selectFirst("img")?.absUrl("src")
+        title = element.selectFirst(".title, .subj")!!.text()
+        thumbnailUrl = element.selectFirst("img")?.absUrl("src")
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val day = when (Calendar.getInstance().get(Calendar.DAY_OF_WEEK)) {
             Calendar.MONDAY -> "monday"
             Calendar.TUESDAY -> "tuesday"
@@ -111,18 +115,75 @@ abstract class Webtoons :
             else -> throw Exception("Unknown day of week")
         }
 
-        val document = client.get("$baseUrl/$langCode/originals/$day?sortOrder=UPDATE").asJsoup()
+        val document = client.get("$baseUrl/$langCode/originals/$day?sortOrder=UPDATE", Fetch.DOCUMENT).asJsoup()
         val entries = document.select(".webtoon_list li a")
             .map(::mangaFromElement)
 
         return MangasPage(entries, hasNextPage = false)
     }
 
-    override fun getFilterList(data: JsonElement?): FilterList = FilterList(
-        SearchType(),
-    )
+    override val supportsFilterFetching: Boolean get() = true
+
+    override suspend fun fetchFilterData(): JsonElement {
+        val originals = client.get("$baseUrl/$langCode/genres", Fetch.DOCUMENT).asJsoup()
+            .select("a[data-genre][href*=/genres/]")
+        val canvas = client.get("$baseUrl/$langCode/canvas/list?genreTab=ALL", Fetch.DOCUMENT).asJsoup()
+            .select("a[href*=genreTab]:not(.pg_page):not(.pg_next):not(.pg_prev)")
+
+        return buildJsonObject {
+            putJsonObject("originals") {
+                originals.forEach { put("genres/" + it.absUrl("href").toHttpUrl().pathSegments.last(), it.text()) }
+            }
+            putJsonObject("canvas") {
+                canvas.forEach {
+                    val genre = it.absUrl("href").toHttpUrl().queryParameter("genreTab")
+                    if (!genre.isNullOrEmpty()) put("canvas/list?genreTab=$genre", it.text())
+                }
+            }
+        }
+    }
+
+    override fun getFilterList(data: JsonElement?): FilterList {
+        // Originals and Canvas name the same genre "slice_of_life" and "SLICE_OF_LIFE"
+        fun group(key: String, slug: (String) -> String?) = data?.jsonObject?.get(key)?.jsonObject.orEmpty()
+            .mapNotNull { (path, name) -> slug(path)?.let { it.lowercase() to (path to name.jsonPrimitive.content) } }
+            .toMap()
+        val originals = group("originals") { it.removePrefix("genres/") }
+        val canvas = group("canvas") { path -> path.substringAfter("genreTab=").takeIf { it != "ALL" } }
+        val genres = (originals.keys + canvas.keys).map { slug ->
+            Genre(
+                name = (originals[slug] ?: canvas[slug])!!.second,
+                originals = originals[slug]?.first,
+                canvas = canvas[slug]?.first,
+            )
+        }.sortedBy { it.name }
+
+        return FilterList(
+            Filter.Header("Text search uses Type only"),
+            SearchType(),
+            Filter.Separator(),
+            UpdateDayFilter(),
+            GenreFilter(genres),
+            Filter.Header("Update day is used instead of Genre when both are set"),
+            SortFilter(),
+        )
+    }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
+        if (query.isBlank()) {
+            val type = filters.firstInstanceOrNull<SearchType>()?.selected
+            val day = filters.firstInstanceOrNull<UpdateDayFilter>()?.selected
+            val genre = filters.firstInstanceOrNull<GenreFilter>()?.selected
+            val path = when {
+                day != null -> "originals/$day"
+                genre != null -> if ((type == "canvas" && genre.canvas != null) || genre.originals == null) genre.canvas else genre.originals
+                type == "canvas" -> "canvas/list?genreTab=ALL"
+                type == "originals" -> "ranking/originals"
+                else -> return getPopularMangaList(page)
+            }!!
+            return browseManga(path, filters.firstInstanceOrNull<SortFilter>()?.selected, page)
+        }
+
         val url = baseUrl.toHttpUrl().newBuilder().apply {
             var searchTypeAdded = false
             addPathSegment(langCode)
@@ -137,9 +198,23 @@ abstract class Webtoons :
             }
         }.build()
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         val entries = document.select(".webtoon_list li a").map(::mangaFromElement)
         val hasNextPage = document.selectFirst("a.pagination[aria-current=true] + a") != null
+
+        return MangasPage(entries, hasNextPage)
+    }
+
+    // Only Canvas lists are paginated; Originals genre and day pages hold every title at once.
+    private suspend fun browseManga(path: String, sortOrder: String?, page: Int): MangasPage {
+        val url = "$baseUrl/$langCode/$path".toHttpUrl().newBuilder().apply {
+            sortOrder?.let { setQueryParameter("sortOrder", it) }
+            if (page > 1) setQueryParameter("page", page.toString())
+        }.build()
+
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
+        val entries = document.select(".webtoon_list li a, .challenge_lst li a").map(::mangaFromElement)
+        val hasNextPage = document.selectFirst(".paginate a[aria-current=true] + a") != null
 
         return MangasPage(entries, hasNextPage)
     }
@@ -163,24 +238,22 @@ abstract class Webtoons :
             }
         }
 
-        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
+    ): SMangaUpdate = SMangaUpdate(
         // details and the episode list are on different hosts
-        val detailsAsync = async { if (fetchDetails) fetchMangaDetails(manga) else manga }
-        val chaptersAsync = async { if (fetchChapters) fetchChapterList(manga) else chapters }
-
-        SMangaUpdate(manga = detailsAsync.await(), chapters = chaptersAsync.await())
-    }
+        manga = { if (fetchDetails) fetchMangaDetails(manga) else manga },
+        chapters = { if (fetchChapters) fetchChapterList(manga) else chapters },
+    )
 
     private suspend fun fetchMangaDetails(manga: SManga): SManga {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val detailElement = document.selectFirst(".detail_header .info")
         val infoElement = document.selectFirst("#_asideDetail")
 
@@ -191,22 +264,22 @@ abstract class Webtoons :
                 ?: detailElement?.selectFirst(".author_area")?.ownText()
             artist = detailElement?.selectFirst(".author:nth-of-type(2)")?.ownText()
                 ?: detailElement?.selectFirst(".author_area")?.ownText() ?: author
-            genre = detailElement?.select(".genre").orEmpty().joinToString { it.text() }
+            genres = detailElement?.select(".genre").orEmpty().map { it.text() }
             description = infoElement?.selectFirst("p.summary")?.text()
             status = with(infoElement?.selectFirst("p.day_info")?.text().orEmpty()) {
                 when {
-                    contains("UP") || contains("EVERY") || contains("NOUVEAU") -> SManga.ONGOING
-                    contains("END") || contains("COMPLETED") || contains("TERMINÉ") -> SManga.COMPLETED
-                    else -> SManga.UNKNOWN
+                    contains("UP") || contains("EVERY") || contains("NOUVEAU") -> SManga.Status.ONGOING
+                    contains("END") || contains("COMPLETED") || contains("TERMINÉ") -> SManga.Status.COMPLETED
+                    else -> SManga.Status.UNKNOWN
                 }
             }
-            thumbnail_url = run {
+            thumbnailUrl = run {
                 val bannerFile = document.selectFirst(".detail_header .thmb img")
                     ?.absUrl("src")
                     ?.toHttpUrl()
                     ?.pathSegments
                     ?.lastOrNull()
-                val oldThumbFile = manga.thumbnail_url
+                val oldThumbFile = manga.thumbnailUrl
                     ?.toHttpUrl()
                     ?.pathSegments
                     ?.lastOrNull()
@@ -215,7 +288,7 @@ abstract class Webtoons :
 
                 // replace banner image for toons in library
                 if (oldThumbFile != null && oldThumbFile != bannerFile) {
-                    manga.thumbnail_url
+                    manga.thumbnailUrl
                 } else {
                     thumbnail
                 }
@@ -264,7 +337,7 @@ abstract class Webtoons :
             }
         }.build()
 
-        val result = client.get(url, mobileHeaders).parseAs<EpisodeListResponse>()
+        val result = client.get(url, mobileHeaders, Fetch.XHR).parseAs<EpisodeListResponse>()
 
         var recognized = 0
         var unrecognized = 0
@@ -330,8 +403,9 @@ abstract class Webtoons :
                         append(" ♫")
                     }
                 }
-                date_upload = episode.exposureDateMillis
-                chapter_number = episode.chapterNumber
+                dateUpload = episode.exposureDateMillis
+                chapterNumber = episode.chapterNumber
+                thumbnail = episode.thumbnail?.let { SChapter.Thumbnail("$THUMBNAIL_HOST$it?type=f160_151", 160.0 / 151) }
             }
         }.asReversed()
     }
@@ -345,7 +419,7 @@ abstract class Webtoons :
     )
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val useMaxQuality = useMaxQualityPref()
 
         val pages = document.select("div#_imageList > img").mapIndexed { i, element ->
@@ -391,7 +465,7 @@ abstract class Webtoons :
 
         val docUrl = docUrlRegex.find(docString)!!.groupValues[1]
         val motionToonPath = motionToonPathRegex.find(docString)!!.groupValues[1]
-        val motionToonImages = client.get(docUrl).parseAs<MotionToonResponse>().assets.images
+        val motionToonImages = client.get(docUrl, Fetch.XHR).parseAs<MotionToonResponse>().assets.images
 
         return motionToonImages.entries
             .filter { it.key.contains("layer") }
@@ -431,3 +505,6 @@ abstract class Webtoons :
 private const val SHOW_AUTHORS_NOTES_KEY = "showAuthorsNotes"
 private const val USE_MAX_QUALITY_KEY = "useMaxQuality"
 private const val USE_SEQUENTIAL_NUMBERING_KEY = "useSequentialNumbering"
+
+// Episode thumbnails as the site's own episode list loads them: 160x151, cropped to fill
+private const val THUMBNAIL_HOST = "https://webtoon-phinf.pstatic.net"

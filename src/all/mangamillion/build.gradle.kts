@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "Manga Million"
-    versionCode = 2
+    versionCode = 3
     contentWarning = ContentWarning.SAFE
-    libVersion = "1.6"
 
     listOf(
         "en", "zh-TW", "th", "fr", "ko-KR", "es", "it", "de", "pt-BR", "es-MX", "zh-CN", "es-AR", "pl", "vi", "el",

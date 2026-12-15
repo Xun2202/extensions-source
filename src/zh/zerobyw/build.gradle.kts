@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "Zerobyw"
-    versionCode = 0
+    versionCode = 2
     contentWarning = ContentWarning.MIXED
-    libVersion = "1.6"
 
     source {
         name = "zero搬运网"

@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.vi.fastscan
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -32,11 +33,11 @@ abstract class FastScan : KeiSource() {
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter().apply { state = 4 }))
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter().apply { state = 4 }))
 
     // ============================== Latest ================================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter().apply { state = 0 }))
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter().apply { state = 0 }))
 
     // ============================== Search ================================
 
@@ -57,7 +58,7 @@ abstract class FastScan : KeiSource() {
             addQueryParameter("page", page.toString())
         }.build()
 
-        return parseMangaListPage(client.get(url))
+        return parseMangaListPage(client.get(url, Fetch.DOCUMENT))
     }
 
     private fun parseMangaListPage(response: Response): MangasPage {
@@ -69,7 +70,7 @@ abstract class FastScan : KeiSource() {
             SManga.create().apply {
                 setUrlWithoutDomain(mangaLink.absUrl("href"))
                 title = mangaTitle
-                thumbnail_url = element.selectFirst("img")?.let { img ->
+                thumbnailUrl = element.selectFirst("img")?.let { img ->
                     img.absUrl("data-src").ifEmpty { img.absUrl("src") }
                 }
             }
@@ -86,7 +87,7 @@ abstract class FastScan : KeiSource() {
         if (url.host != baseUrl.toHttpUrl().host) return null
 
         val detailUrl = if (url.pathSegments.getOrNull(1)?.startsWith("chuong-") == true) {
-            client.get(url).asJsoup().select(".breadcrumb a[href]")
+            client.get(url, Fetch.DOCUMENT).asJsoup().select(".breadcrumb a[href]")
                 .map { it.absUrl("href").toHttpUrl() }
                 .firstOrNull { detailPathRegex.matches(it.encodedPath) }
                 ?: return null
@@ -99,16 +100,16 @@ abstract class FastScan : KeiSource() {
         val manga = SManga.create().apply {
             setUrlWithoutDomain(detailUrl.encodedPath)
         }
-        return fetchMangaUpdate(manga, emptyList(), true, false).manga
+        return getMangaUpdate(manga, emptyList(), true, false).manga()
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(
             manga = parseMangaDetails(document, manga),
             chapters = parseChapterList(document),
@@ -119,23 +120,23 @@ abstract class FastScan : KeiSource() {
         setUrlWithoutDomain(manga.url)
         title = document.selectFirst(".book_detail .book_other h1")!!.text()
         author = document.selectFirst("P:contains(Tác giả) + p")?.text()
-        genre = document.select(".book_other ul.list01 a").joinToString { it.text() }
+        genres = document.select(".book_other ul.list01 a").map { it.text() }
         description = document.select(".story-detail-info")
             .joinToString("\n\n") { container ->
                 val blocks = container.select("p")
                 if (blocks.isNotEmpty()) blocks.joinToString("\n\n") { it.wholeText().trim() } else container.wholeText().trim()
             }
         status = parseStatus(document.selectFirst("li.status p.col-xs-9")?.text())
-        thumbnail_url = document.selectFirst(".book_info .book_avatar img")?.let { img ->
+        thumbnailUrl = document.selectFirst(".book_info .book_avatar img")?.let { img ->
             img.absUrl("data-src").ifEmpty { img.absUrl("src") }
         }
     }
 
-    private fun parseStatus(statusText: String?): Int = when {
-        statusText == null -> SManga.UNKNOWN
-        "đang cập nhật" in statusText.lowercase() -> SManga.ONGOING
-        "hoàn thành" in statusText.lowercase() -> SManga.COMPLETED
-        else -> SManga.UNKNOWN
+    private fun parseStatus(statusText: String?): SManga.Status = when {
+        statusText == null -> SManga.Status.UNKNOWN
+        "đang cập nhật" in statusText.lowercase() -> SManga.Status.ONGOING
+        "hoàn thành" in statusText.lowercase() -> SManga.Status.COMPLETED
+        else -> SManga.Status.UNKNOWN
     }
 
     // ============================== Chapters ==============================
@@ -148,13 +149,13 @@ abstract class FastScan : KeiSource() {
         val chapterLink = element.selectFirst(".name-chap a[href]")!!
         setUrlWithoutDomain(chapterLink.absUrl("href"))
         name = chapterLink.text()
-        date_upload = parseDate(element.selectFirst(".time-chap")?.text())
+        dateUpload = parseDate(element.selectFirst(".time-chap")?.text())
     }
 
     // ============================== Pages =================================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
 
         return document.select("#chapter_content img, .page-chapter img, img.lozad")
             .mapNotNull { element ->
@@ -171,7 +172,7 @@ abstract class FastScan : KeiSource() {
 
     override val supportsFilterFetching get() = true
 
-    override suspend fun fetchFilterData(): JsonElement = client.get(baseUrl).asJsoup()
+    override suspend fun fetchFilterData(): JsonElement = client.get(baseUrl, Fetch.DOCUMENT).asJsoup()
         .select("a[href*=/the-loai/]")
         .mapIndexedNotNull { index, element ->
             val name = element.text().takeIf { it.isNotEmpty() } ?: return@mapIndexedNotNull null
@@ -186,8 +187,8 @@ abstract class FastScan : KeiSource() {
 
     override val supportsRelatedMangas get() = true
 
-    override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> {
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val relatedList = document.select("h3")
             .firstOrNull { it.text().contains("liên quan", ignoreCase = true) }
             ?.nextElementSibling()
@@ -201,7 +202,7 @@ abstract class FastScan : KeiSource() {
             SManga.create().apply {
                 setUrlWithoutDomain(mangaLink.absUrl("href"))
                 title = mangaTitle
-                thumbnail_url = element.selectFirst("img")?.let { img ->
+                thumbnailUrl = element.selectFirst("img")?.let { img ->
                     img.absUrl("data-src").ifEmpty { img.absUrl("src") }
                 }
             }

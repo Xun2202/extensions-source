@@ -6,9 +6,9 @@ plugins {
 
 keiyoushi {
     name = "HentaiThai"
-    versionCode = 0
+    versionCode = 2
     contentWarning = ContentWarning.NSFW
-    libVersion = "1.6"
+    theme = "hentaithai"
 
     source {
         lang = "th"

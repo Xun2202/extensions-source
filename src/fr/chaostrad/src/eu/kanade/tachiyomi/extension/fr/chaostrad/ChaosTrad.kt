@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.fr.chaostrad
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.tryParseDate
 import java.time.format.DateTimeFormatter
@@ -47,7 +48,7 @@ abstract class ChaosTrad : KeiSource() {
         val mangaList = mutableListOf<SManga>()
         val addedUrls = mutableSetOf<String>()
 
-        val document = client.get(baseUrl).asJsoup()
+        val document = client.get(baseUrl, Fetch.DOCUMENT).asJsoup()
         val submenu = document.selectFirst("#comics-main")?.nextElementSibling()
 
         submenu?.select("a[href]")?.forEach { link ->
@@ -67,7 +68,7 @@ abstract class ChaosTrad : KeiSource() {
                 }
                 href.startsWith("/search/") -> {
                     // May be a collection page or a redirect to a single series
-                    val subResponse = client.get("$baseUrl$href")
+                    val subResponse = client.get("$baseUrl$href", Fetch.DOCUMENT)
                     val finalPath = subResponse.request.url.encodedPath
                     val subDoc = subResponse.asJsoup()
 
@@ -123,11 +124,11 @@ abstract class ChaosTrad : KeiSource() {
 
     // ============================ Popular =================================
 
-    override suspend fun getPopularManga(page: Int): MangasPage = MangasPage(parseCatalog(), false)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = MangasPage(parseCatalog(), false)
 
     // ============================ Latest ==================================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     // ============================ Search ==================================
 
@@ -142,13 +143,13 @@ abstract class ChaosTrad : KeiSource() {
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl${manga.url.substringBefore("?")}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val response = client.get("$baseUrl${manga.url}")
+        val response = client.get("$baseUrl${manga.url}", Fetch.DOCUMENT)
         val finalPath = response.request.url.encodedPath
         val document = response.asJsoup()
 
@@ -158,7 +159,7 @@ abstract class ChaosTrad : KeiSource() {
                 ?: document.selectFirst("title")?.text().orEmpty(),
         )
         // Cover: first chapter thumbnail on a series list page, or first page on a reader page
-        manga.thumbnail_url = document.selectFirst("a.comic-link img[src*='_thumbnail']")?.absUrl("src")
+        manga.thumbnailUrl = document.selectFirst("a.comic-link img[src*='_thumbnail']")?.absUrl("src")
             ?: document.selectFirst("img.comic-image")?.absUrl("src")
 
         val chapterLinks = document.select("a.comic-link")
@@ -169,7 +170,7 @@ abstract class ChaosTrad : KeiSource() {
             val chapter = SChapter.create().apply {
                 name = formatChapterName(chapterNum)
                 url = finalPath
-                chapter_number = chapterNum
+                chapterNumber = chapterNum
             }
             return SMangaUpdate(manga, listOf(chapter))
         }
@@ -181,10 +182,10 @@ abstract class ChaosTrad : KeiSource() {
             SChapter.create().apply {
                 name = formatChapterName(chapterNum)
                 url = href
-                chapter_number = chapterNum
-                date_upload = dateFormat.tryParseDate(link.selectFirst("p.release-date")?.text())
+                chapterNumber = chapterNum
+                dateUpload = dateFormat.tryParseDate(link.selectFirst("p.release-date")?.text())
             }
-        }.sortedByDescending { it.chapter_number }
+        }.sortedByDescending { it.chapterNumber }
 
         return SMangaUpdate(manga, chapterList)
     }
@@ -194,7 +195,7 @@ abstract class ChaosTrad : KeiSource() {
     override fun getChapterUrl(chapter: SChapter): String = "$baseUrl${chapter.url}"
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get("$baseUrl${chapter.url}").asJsoup()
+        val document = client.get("$baseUrl${chapter.url}", Fetch.DOCUMENT).asJsoup()
         return document.select("img.comic-image").mapIndexed { index, img ->
             Page(index, imageUrl = img.absUrl("src"))
         }

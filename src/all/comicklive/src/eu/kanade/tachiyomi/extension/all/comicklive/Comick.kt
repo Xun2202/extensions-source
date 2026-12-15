@@ -2,19 +2,19 @@ package eu.kanade.tachiyomi.extension.all.comicklive
 
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
-import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.firstInstanceOrNull
@@ -65,7 +65,7 @@ abstract class Comick :
         }
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$baseUrl/api/comics/top".toHttpUrl().newBuilder().apply {
             val days = when (page) {
                 1, 4 -> 7
@@ -82,7 +82,7 @@ abstract class Comick :
             addQueryParameter("type", type)
         }.build()
 
-        val data = client.get(url).parseAs<Data<List<BrowseComic>>>()
+        val data = client.get(url, Fetch.XHR).parseAs<Data<List<BrowseComic>>>()
 
         return MangasPage(
             mangas = data.data.map(BrowseComic::toSManga),
@@ -93,8 +93,12 @@ abstract class Comick :
     private var latestNextCursor: String? = null
     private var searchNextCursor: String? = null
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        if (page == 1) latestNextCursor = null
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        if (page == 1) {
+            latestNextCursor = null
+        } else {
+            checkNotNull(latestNextCursor) { "Can't load page $page before page 1" }
+        }
 
         val url = "$baseUrl/api/chapters/latest".toHttpUrl().newBuilder().apply {
             addQueryParameter("order", "new")
@@ -102,7 +106,7 @@ abstract class Comick :
             if (page > 1) addQueryParameter("cursor", latestNextCursor)
         }.build()
 
-        val data = client.get(url).parseAs<SearchResponse>()
+        val data = client.get(url, Fetch.XHR).parseAs<SearchResponse>()
 
         latestNextCursor = data.cursor
 
@@ -112,11 +116,15 @@ abstract class Comick :
         )
     }
 
-    override suspend fun getMangaByUrl(url: HttpUrl) = parseDetails(client.get(url))
+    override suspend fun getMangaByUrl(url: HttpUrl) = parseDetails(client.get(url, Fetch.DOCUMENT))
 
     private val spaceSlashRegex = Regex("[ /]")
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
-        if (page == 1) searchNextCursor = null
+        if (page == 1) {
+            searchNextCursor = null
+        } else {
+            checkNotNull(searchNextCursor) { "Can't load page $page before page 1" }
+        }
 
         val url = "$baseUrl/api/search".toHttpUrl().newBuilder().apply {
             filters.firstInstance<SortFilter>().let {
@@ -193,7 +201,7 @@ abstract class Comick :
             }
         }.build()
 
-        val data = client.get(url).parseAs<SearchResponse>()
+        val data = client.get(url, Fetch.XHR).parseAs<SearchResponse>()
 
         searchNextCursor = data.cursor
 
@@ -205,22 +213,15 @@ abstract class Comick :
 
     override fun getMangaUrl(manga: SManga) = "$baseUrl/comic/${manga.url}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val detailsDeferred = async {
-            if (fetchDetails) {
-                parseDetails(client.get(getMangaUrl(manga)))
-            } else {
-                manga
-            }
-        }
-        val chaptersDeferred = async { if (fetchChapters) getChapterList(manga) else chapters }
-        SMangaUpdate(detailsDeferred.await(), chaptersDeferred.await())
-    }
+    ): SMangaUpdate = SMangaUpdate(
+        manga = { if (fetchDetails) parseDetails(client.get(getMangaUrl(manga), Fetch.DOCUMENT)) else manga },
+        chapters = { if (fetchChapters) getChapterList(manga) else chapters },
+    )
 
     private fun parseDetails(response: Response): SManga {
         val data = response.asJsoup()
@@ -230,13 +231,13 @@ abstract class Comick :
         return SManga.create().apply {
             title = data.title
             url = data.slug
-            thumbnail_url = data.thumbnail
+            thumbnailUrl = data.thumbnail
             status = when (data.status) {
-                1 -> SManga.ONGOING
-                2 -> if (data.translationCompleted) SManga.COMPLETED else SManga.PUBLISHING_FINISHED
-                3 -> SManga.CANCELLED
-                4 -> SManga.ON_HIATUS
-                else -> SManga.UNKNOWN
+                1 -> SManga.Status.ONGOING
+                2 -> if (data.translationCompleted) SManga.Status.COMPLETED else SManga.Status.PUBLISHING_FINISHED
+                3 -> SManga.Status.CANCELLED
+                4 -> SManga.Status.ON_HIATUS
+                else -> SManga.Status.UNKNOWN
             }
             author = data.authors.joinToString { it.name }
             artist = data.artists.joinToString { it.name }
@@ -255,7 +256,7 @@ abstract class Comick :
                     }
                 }
             }.trim()
-            genre = buildList {
+            genres = buildList {
                 when (data.country) {
                     "jp" -> add("Manga")
                     "cn" -> add("Manhua")
@@ -266,7 +267,7 @@ abstract class Comick :
                     "erotica" -> add("Content Rating: Erotica")
                 }
                 addAll(data.genres.map { it.genres.name })
-            }.joinToString()
+            }
         }
     }
 
@@ -274,7 +275,7 @@ abstract class Comick :
         val langParam = languageWhitelist.takeIf { it.size == 1 }?.first()?.let { "?lang=$it" }.orEmpty()
         val url = "$baseUrl/api/comics/${manga.url}/chapter-list$langParam"
 
-        val data = client.get(url).parseAs<ChapterList>()
+        val data = client.get(url, Fetch.XHR).parseAs<ChapterList>()
         val chapters = data.data.toMutableList()
 
         coroutineScope {
@@ -284,7 +285,7 @@ abstract class Comick :
                         .addQueryParameter("page", it.toString())
                         .build()
 
-                    client.get(pageUrl).parseAs<ChapterList>().data
+                    client.get(pageUrl, Fetch.XHR).parseAs<ChapterList>().data
                 }
             }.awaitAll().forEach(chapters::addAll)
         }
@@ -301,14 +302,14 @@ abstract class Comick :
                         append(": ", it.title)
                     }
                 }
-                date_upload = Instant.tryParse(it.createdAt)
-                scanlator = it.groups.joinToString()
+                dateUpload = Instant.tryParse(it.createdAt)
+                scanlators = it.groups
             }
         }
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val data = client.get(getChapterUrl(chapter)).asJsoup()
+        val data = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
             .selectFirst("#sv-data")!!.data()
             .parseAs<PageListData>()
 
@@ -319,7 +320,7 @@ abstract class Comick :
 
     override val supportsFilterFetching = true
 
-    override suspend fun fetchFilterData() = client.get("$baseUrl/api/metadata").parseAs<Metadata>().toJsonElement()
+    override suspend fun fetchFilterData() = client.get("$baseUrl/api/metadata", Fetch.XHR).parseAs<Metadata>().toJsonElement()
 
     override fun getFilterList(data: JsonElement?): FilterList {
         val filters = mutableListOf(

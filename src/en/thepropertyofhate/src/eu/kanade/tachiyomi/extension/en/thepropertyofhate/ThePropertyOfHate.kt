@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.en.thepropertyofhate
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 
 @Source
@@ -20,20 +21,20 @@ abstract class ThePropertyOfHate : KeiSource() {
     private val manga: SManga
         get() = SManga.create().apply {
             title = "The Property of Hate"
-            thumbnail_url = "https://jolleycomics.com/images/Index/tpoh.png"
+            thumbnailUrl = "https://jolleycomics.com/images/Index/tpoh.png"
             artist = "Sarah Jolley"
             author = "Sarah Jolley"
-            status = SManga.UNKNOWN
+            status = SManga.Status.UNKNOWN
             url = baseUrl
         }
 
     // ========================= Popular =========================
 
-    override suspend fun getPopularManga(page: Int): MangasPage = MangasPage(listOf(manga), false)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = MangasPage(listOf(manga), false)
 
     // ========================= Latest =========================
 
-    override suspend fun getLatestUpdates(page: Int) = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int) = throw UnsupportedOperationException()
 
     // ========================= Search =========================
 
@@ -43,7 +44,7 @@ abstract class ThePropertyOfHate : KeiSource() {
 
     override fun getMangaUrl(manga: SManga): String = baseUrl
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -61,7 +62,7 @@ abstract class ThePropertyOfHate : KeiSource() {
     }
 
     private suspend fun getChapterList(): List<SChapter> {
-        val document = client.get("$baseUrl/TPoH/").asJsoup()
+        val document = client.get("$baseUrl/TPoH/", Fetch.DOCUMENT).asJsoup()
 
         val chapters = mutableListOf<SChapter>()
         var addedActiveChapter = false
@@ -76,7 +77,7 @@ abstract class ThePropertyOfHate : KeiSource() {
                     SChapter.create().apply {
                         setUrlWithoutDomain(opt.absUrl("value"))
                         name = "#${currentChapterNum.toInt()} - ${opt.text().trim()}"
-                        chapter_number = currentChapterNum
+                        chapterNumber = currentChapterNum
                     },
                 )
             } else {
@@ -91,7 +92,7 @@ abstract class ThePropertyOfHate : KeiSource() {
                         SChapter.create().apply {
                             setUrlWithoutDomain(chapterUrl)
                             name = "#${currentChapterNum.toInt()} - $chapterName"
-                            chapter_number = currentChapterNum
+                            chapterNumber = currentChapterNum
                         },
                     )
                     addedActiveChapter = true
@@ -104,11 +105,11 @@ abstract class ThePropertyOfHate : KeiSource() {
 
     // ========================= Pages =========================
 
-    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(baseUrl + chapter.url).asJsoup()
+    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(baseUrl + chapter.url, Fetch.DOCUMENT).asJsoup()
         .select("select.jumpbox option:not([style*=bold]):not([value=-1])")
         .mapIndexed { num, opt -> Page(num, opt.absUrl("value")) }
 
-    override suspend fun getImageUrl(page: Page): String = client.get(page.url).asJsoup()
+    override suspend fun getImageUrl(page: Page): String = client.get(page.url, Fetch.DOCUMENT).asJsoup()
         .selectFirst(".comic_comic > img")!!
         .absUrl("src")
 }

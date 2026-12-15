@@ -2,16 +2,17 @@ package eu.kanade.tachiyomi.extension.en.mangafox
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.addCookie
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.tryParseDate
 import kotlinx.serialization.json.JsonElement
@@ -26,7 +27,6 @@ import kotlin.time.Duration.Companion.seconds
 
 @Source
 abstract class MangaFox : KeiSource() {
-
     private val mobileUrl get() = baseUrl.replace("://", "://m.")
 
     override fun OkHttpClient.Builder.configureClient() = rateLimit(1, 1.seconds)
@@ -35,9 +35,9 @@ abstract class MangaFox : KeiSource() {
 
     private val dateFormat = DateTimeFormatter.ofPattern("MMM d,yyyy", Locale.ENGLISH)
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val pageStr = if (page != 1) "$page.html" else ""
-        val document = client.get("$baseUrl/directory/$pageStr").asJsoup()
+        val document = client.get("$baseUrl/directory/$pageStr", Fetch.DOCUMENT).asJsoup()
         val mangas = document.select(popularMangaSelector()).map { popularMangaFromElement(it) }
         val hasNextPage = document.selectFirst(popularMangaNextPageSelector()) != null
         return MangasPage(mangas, hasNextPage)
@@ -49,15 +49,15 @@ abstract class MangaFox : KeiSource() {
         element.selectFirst("a")!!.let {
             setUrlWithoutDomain(it.absUrl("href"))
             title = it.attr("title")
-            thumbnail_url = it.selectFirst("img")?.attr("abs:src")
+            thumbnailUrl = it.selectFirst("img")?.attr("abs:src")
         }
     }
 
     private fun popularMangaNextPageSelector() = ".pager-list-left a.active + a + a"
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val pageStr = if (page != 1) "$page.html" else ""
-        val document = client.get("$baseUrl/directory/$pageStr?latest").asJsoup()
+        val document = client.get("$baseUrl/directory/$pageStr?latest", Fetch.DOCUMENT).asJsoup()
         val mangas = document.select(popularMangaSelector()).map { popularMangaFromElement(it) }
         val hasNextPage = document.selectFirst(popularMangaNextPageSelector()) != null
         return MangasPage(mangas, hasNextPage)
@@ -102,7 +102,7 @@ abstract class MangaFox : KeiSource() {
             addQueryParameter("sort", "")
             addQueryParameter("stype", "1")
         }.build()
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select(searchMangaSelector()).map { searchMangaFromElement(it) }
         val hasNextPage = document.selectFirst(popularMangaNextPageSelector()) != null
         return MangasPage(mangas, hasNextPage)
@@ -112,23 +112,23 @@ abstract class MangaFox : KeiSource() {
 
     private fun searchMangaFromElement(element: Element): SManga = popularMangaFromElement(element)
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(mangaDetailsFromDocument(document), chapterListFromDocument(document))
     }
 
     private fun mangaDetailsFromDocument(document: Document): SManga = SManga.create().apply {
         document.selectFirst(".detail-info-right")!!.let { it ->
             author = it.select(".detail-info-right-say a").joinToString { it.text() }
-            genre = it.select(".detail-info-right-tag-list a").joinToString { it.text() }
+            genres = it.select(".detail-info-right-tag-list a").map { it.text() }
             description = it.selectFirst("p.fullcontent")?.text()
             status = it.selectFirst(".detail-info-right-title-tip")?.text().let { parseStatus(it) }
-            thumbnail_url = document.selectFirst(".detail-info-cover-img")?.attr("abs:src")
+            thumbnailUrl = document.selectFirst(".detail-info-cover-img")?.attr("abs:src")
         }
     }
 
@@ -139,7 +139,7 @@ abstract class MangaFox : KeiSource() {
     private fun chapterFromElement(element: Element): SChapter = SChapter.create().apply {
         setUrlWithoutDomain(element.absUrl("href"))
         name = element.selectFirst(".detail-main-list-main p")!!.text()
-        date_upload = element.select(".detail-main-list-main p").last()?.text()?.let { parseChapterDate(it) } ?: 0
+        dateUpload = element.select(".detail-main-list-main p").last()?.text()?.let { parseChapterDate(it) } ?: 0
     }
 
     private fun parseChapterDate(date: String): Long = if ("Today" in date || " ago" in date) {
@@ -166,17 +166,17 @@ abstract class MangaFox : KeiSource() {
 
         val headers = headersBuilder().set("Referer", "$mobileUrl/").build()
 
-        val document = client.get("$mobileUrl$mobilePath", headers).asJsoup()
+        val document = client.get("$mobileUrl$mobilePath", headers, Fetch.DOCUMENT).asJsoup()
         return document.select("#viewer img").mapIndexed { idx, it ->
             Page(idx, imageUrl = it.attr("abs:data-original"))
         }
     }
 
     private fun parseStatus(status: String?) = when {
-        status == null -> SManga.UNKNOWN
-        status.contains("Ongoing") -> SManga.ONGOING
-        status.contains("Completed") -> SManga.COMPLETED
-        else -> SManga.UNKNOWN
+        status == null -> SManga.Status.UNKNOWN
+        status.contains("Ongoing") -> SManga.Status.ONGOING
+        status.contains("Completed") -> SManga.Status.COMPLETED
+        else -> SManga.Status.UNKNOWN
     }
 
     override fun getFilterList(data: JsonElement?): FilterList = FilterList(

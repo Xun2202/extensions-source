@@ -5,14 +5,15 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
@@ -33,7 +34,6 @@ import java.io.IOException
 abstract class Kodansha :
     KeiSource(),
     ConfigurableSource {
-
     private val preferences: SharedPreferences by getPreferencesLazy()
 
     override fun OkHttpClient.Builder.configureClient() = addInterceptor(::imageIntercept)
@@ -48,9 +48,9 @@ abstract class Kodansha :
 
     override fun Headers.Builder.configureHeaders() = set("azuki-organization-key", ORGANIZATION_KEY)
 
-    override suspend fun getPopularManga(page: Int) = fetchList(page, "", "popular", null, emptyList())
+    override suspend fun getPopularMangaList(page: Int) = fetchList(page, "", "popular", null, emptyList())
 
-    override suspend fun getLatestUpdates(page: Int) = fetchList(page, "", "recent_series", null, emptyList())
+    override suspend fun getLatestMangaList(page: Int) = fetchList(page, "", "recent_series", null, emptyList())
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val tags = filters.firstInstance<GenreFilter>().state.filter { it.state }.map { it.value }
@@ -75,7 +75,7 @@ abstract class Kodansha :
             addQueryParameter("count", PAGE_SIZE.toString())
             addQueryParameter("offset", ((page - 1) * PAGE_SIZE).toString())
         }.build()
-        val result = client.get(url).parseAs<SeriesListDto>()
+        val result = client.get(url, Fetch.XHR).parseAs<SeriesListDto>()
         return MangasPage(result.mangas.map { it.toSManga() }, page * PAGE_SIZE < result.totalCount.toInt())
     }
 
@@ -87,7 +87,7 @@ abstract class Kodansha :
             segments.size >= 3 && segments[0] == "reader" && segments[1] == "series" -> segments[2]
             else -> return null
         }
-        return client.get("$API_URL/manga/slug/$slug/v0").parseAs<SeriesDto>().toSMangaDetails()
+        return client.get("$API_URL/manga/slug/$slug/v0", Fetch.XHR).parseAs<SeriesDto>().toSMangaDetails()
     }
 
     override fun getMangaUrl(manga: SManga) = "$baseUrl/series/${manga.memo["slug"]!!.stringOrNull}/"
@@ -98,36 +98,27 @@ abstract class Kodansha :
         return "$baseUrl/reader/series/$slug/volume-$volume/chapter-${chapter.memo["label"]!!.stringOrNull}/"
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val details = async {
-            if (fetchDetails) {
-                client.get("$API_URL/manga/${manga.url}/v0").parseAs<SeriesDto>().toSMangaDetails()
-            } else {
-                manga
-            }
-        }
-        val chapterList = async {
-            if (fetchChapters) fetchChapterList(manga) else chapters
-        }
-        SMangaUpdate(details.await(), chapterList.await())
-    }
+    ): SMangaUpdate = SMangaUpdate(
+        manga = { if (fetchDetails) client.get("$API_URL/manga/${manga.url}/v0", Fetch.XHR).parseAs<SeriesDto>().toSMangaDetails() else manga },
+        chapters = { if (fetchChapters) fetchChapterList(manga) else chapters },
+    )
 
     private suspend fun fetchChapterList(manga: SManga): List<SChapter> = coroutineScope {
         val slug = manga.memo["slug"]!!.stringOrNull!!
         val volumes = async {
-            client.get("$API_URL/mangas/${manga.url}/volumes/v0").parseAs<VolumeListDto>()
+            client.get("$API_URL/mangas/${manga.url}/volumes/v0", Fetch.XHR).parseAs<VolumeListDto>()
                 .volumes.associate { it.uuid to it.label }
         }
         val chapterUrl = "$API_URL/mangas/${manga.url}/chapters/v4".toHttpUrl().newBuilder()
             .addQueryParameter("order", "ascending")
             .addQueryParameter("count", "1000")
             .build()
-        val result = client.get(chapterUrl).parseAs<ChapterListDto>().chapters
+        val result = client.get(chapterUrl, Fetch.XHR).parseAs<ChapterListDto>().chapters
         val volumeLabels = volumes.await()
         val hideLocked = preferences.getBoolean(HIDE_LOCKED_PREF_KEY, false)
         result
@@ -137,7 +128,7 @@ abstract class Kodansha :
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val response = client.get("$API_URL/chapters/${chapter.url}/pages/v1", ensureSuccess = false)
+        val response = client.get("$API_URL/chapters/${chapter.url}/pages/v1", Fetch.XHR, ensureSuccess = false)
         if (response.code == 401 || response.code == 403) {
             response.close()
             throw IOException("This chapter must be purchased on Kodansha to read")

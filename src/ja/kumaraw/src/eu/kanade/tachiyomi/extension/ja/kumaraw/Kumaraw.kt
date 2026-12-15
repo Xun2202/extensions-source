@@ -2,16 +2,18 @@ package eu.kanade.tachiyomi.extension.ja.kumaraw
 
 import android.util.Base64
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.ratingStars
 import keiyoushi.utils.tryParseDate
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl
@@ -35,8 +37,8 @@ abstract class Kumaraw : KeiSource() {
     }
 
     // Popular
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val document = client.get(baseUrl).asJsoup()
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val document = client.get(baseUrl, Fetch.DOCUMENT).asJsoup()
 
         val mangasTopDay = document.select("div#top_day div.story_item")
         val mangasTopMonth = document.select("div#top_month div.story_item")
@@ -51,9 +53,9 @@ abstract class Kumaraw : KeiSource() {
     }
 
     // Latest
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val pageStr = if (page > 1) "/latest/$page" else ""
-        val document = client.get(baseUrl + pageStr).asJsoup()
+        val document = client.get(baseUrl + pageStr, Fetch.DOCUMENT).asJsoup()
         val mangas = document
             .select("div.recoment_box div.story_item")
             .map(::searchMangaFromElement)
@@ -68,7 +70,7 @@ abstract class Kumaraw : KeiSource() {
         val slug = url.pathSegments.getOrNull(1) ?: return null
 
         // Rewrite to strip suffixes after slug
-        return mangaDetailsParse(client.get("$baseUrl/manga/$slug").asJsoup())
+        return mangaDetailsParse(client.get("$baseUrl/manga/$slug", Fetch.DOCUMENT).asJsoup())
     }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -76,7 +78,7 @@ abstract class Kumaraw : KeiSource() {
             .addQueryParameter("search", query)
             .build()
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         val mangas = document
             .select("div.recoment_box div.story_item")
             .map(::searchMangaFromElement)
@@ -97,18 +99,18 @@ abstract class Kumaraw : KeiSource() {
             ?.query(null)
             ?.build()
             ?.also { newUrl ->
-                thumbnail_url = newUrl.toString()
+                thumbnailUrl = newUrl.toString()
             }
     }
 
     // Details
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         return SMangaUpdate(
             mangaDetailsParse(document),
@@ -122,8 +124,8 @@ abstract class Kumaraw : KeiSource() {
         author = document.selectFirst(".detail_listInfo > .item > .info_label:contains(著者) + .info_value")?.text()
             ?.takeIf { it != "Updating" }
 
-        genre = document.select(".detail_listInfo a[href*='/genres/']").joinToString { it.text() }
-        thumbnail_url = document.selectFirst(".detail_avatar img")?.absUrl("src")
+        genres = document.select(".detail_listInfo a[href*='/genres/']").map { it.text() }
+        thumbnailUrl = document.selectFirst(".detail_avatar img")?.absUrl("src")
 
         description = buildString {
             // Rating
@@ -206,12 +208,12 @@ abstract class Kumaraw : KeiSource() {
         setUrlWithoutDomain(a.absUrl("href"))
         name = a.text().removePrefix("#").trimStart()
         element.selectFirst("p.chapter_info:nth-of-type(2)")?.text()
-            ?.also { date_upload = dateFormat.tryParseDate(it, ZoneId.of("Asia/Tokyo")) } // Implied
+            ?.also { dateUpload = dateFormat.tryParseDate(it, ZoneId.of("Asia/Tokyo")) } // Implied
     }
 
     // Pages
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val script = document.selectFirst("script:containsData(slides_p_path)")?.data()
             ?: throw Exception("スクリプトからの画像URL抽出に失敗しました") // TODO: check MTL
 
@@ -230,22 +232,9 @@ abstract class Kumaraw : KeiSource() {
     // Other
     private fun getRatingString(rate: String, rateCount: Int): String {
         val ratingValue = rate.toDoubleOrNull() ?: 0.0
-        val ratingStar = when {
-            ratingValue >= 4.75 -> "★★★★★"
-            ratingValue >= 4.25 -> "★★★★✬"
-            ratingValue >= 3.75 -> "★★★★☆"
-            ratingValue >= 3.25 -> "★★★✬☆"
-            ratingValue >= 2.75 -> "★★★☆☆"
-            ratingValue >= 2.25 -> "★★✬☆☆"
-            ratingValue >= 1.75 -> "★★☆☆☆"
-            ratingValue >= 1.25 -> "★✬☆☆☆"
-            ratingValue >= 0.75 -> "★☆☆☆☆"
-            ratingValue >= 0.25 -> "✬☆☆☆☆"
-            else -> "☆☆☆☆☆"
-        }
         return if (ratingValue > 0.0) {
             buildString {
-                append(ratingStar, " ", rate)
+                append(ratingStars(ratingValue, max = 5), " ", rate)
                 if (rateCount > 0) {
                     append(" (", rateCount, ")")
                 }

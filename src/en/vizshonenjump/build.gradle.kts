@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "VIZ"
-    versionCode = 30
+    versionCode = 31
     contentWarning = ContentWarning.SAFE
-    libVersion = "1.6"
 
     deeplink {
         host("www.viz.com")

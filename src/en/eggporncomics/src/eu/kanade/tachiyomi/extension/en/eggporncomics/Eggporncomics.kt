@@ -2,14 +2,15 @@ package eu.kanade.tachiyomi.extension.en.eggporncomics
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import kotlinx.serialization.json.JsonElement
@@ -24,7 +25,7 @@ abstract class Eggporncomics : KeiSource() {
     // Popular
 
     // couldn't find a page with popular comics, defaulting to the popular "anime-comics" category
-    override suspend fun getPopularManga(page: Int): MangasPage = parseMangaList(client.get("$baseUrl/category/1/anime-comics?page=$page").asJsoup())
+    override suspend fun getPopularMangaList(page: Int): MangasPage = parseMangaList(client.get("$baseUrl/category/1/anime-comics?page=$page", Fetch.DOCUMENT).asJsoup())
 
     private fun parseMangaList(document: Document): MangasPage {
         val mangas = document.select("div.preview:has(div.name)").map { element ->
@@ -32,7 +33,7 @@ abstract class Eggporncomics : KeiSource() {
                 element.selectFirst("a:has(img)")?.let { a ->
                     setUrlWithoutDomain(a.absUrl("href"))
                     title = a.text()
-                    thumbnail_url = a.selectFirst("img")?.absUrl("src")
+                    thumbnailUrl = a.selectFirst("img")?.absUrl("src")
                 }
             }
         }
@@ -42,7 +43,7 @@ abstract class Eggporncomics : KeiSource() {
 
     // Latest
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = parseMangaList(client.get("$baseUrl/latest-comics?page=$page").asJsoup())
+    override suspend fun getLatestMangaList(page: Int): MangasPage = parseMangaList(client.get("$baseUrl/latest-comics?page=$page", Fetch.DOCUMENT).asJsoup())
 
     // Search
 
@@ -70,7 +71,7 @@ abstract class Eggporncomics : KeiSource() {
             url.build()
         }
 
-        val response = client.get(url, ensureSuccess = false)
+        val response = client.get(url, Fetch.DOCUMENT, ensureSuccess = false)
         if (!response.isSuccessful) {
             response.close()
             // when combining a category filter and comics filter, if there are no results the source
@@ -86,18 +87,18 @@ abstract class Eggporncomics : KeiSource() {
 
     // Details & Chapters
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val response = client.get(getMangaUrl(manga))
+        val response = client.get(getMangaUrl(manga), Fetch.DOCUMENT)
         val chapterUrl = response.request.url.toString()
         val document = response.asJsoup()
 
         manga.apply {
-            thumbnail_url = document.selectFirst("div.grid div.image img")?.toFullSizeImage()
+            thumbnailUrl = document.selectFirst("div.grid div.image img")?.toFullSizeImage()
             description = document.select("div.links ul").joinToString("\n") { element ->
                 element.select("a").joinToString(
                     prefix = element.select("span").text().replace(descriptionPrefixRegex, ": "),
@@ -108,7 +109,7 @@ abstract class Eggporncomics : KeiSource() {
         val chapter = SChapter.create().apply {
             setUrlWithoutDomain(chapterUrl)
             name = "Chapter"
-            date_upload = document.selectFirst("div.info > div.meta li:contains(days ago)")
+            dateUpload = document.selectFirst("div.info > div.meta li:contains(days ago)")
                 ?.let {
                     val days = it.text().substringBefore(" ").toLongOrNull() ?: 0L
                     ZonedDateTime.now().minusDays(days).toInstant().toEpochMilli()
@@ -124,7 +125,7 @@ abstract class Eggporncomics : KeiSource() {
     private fun Element.toFullSizeImage() = absUrl("src").replace("thumb300_", "")
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         return document.select("div.grid div.image img").mapIndexed { i, img ->
             Page(i, imageUrl = img.toFullSizeImage())
         }

@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "OneReader"
-    versionCode = 2
+    versionCode = 4
     contentWarning = ContentWarning.MIXED
-    libVersion = "1.6"
 
     source {
         lang = "pt-BR"
@@ -16,7 +15,11 @@ keiyoushi {
     }
 
     deeplink {
-        path("/manga-details")
+        path("/obra")
         path("/leitor")
     }
+}
+
+dependencies {
+    implementation(project(":lib:ece"))
 }

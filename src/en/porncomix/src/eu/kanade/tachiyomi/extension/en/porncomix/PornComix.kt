@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.en.porncomix
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
-import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.source.model.UpdateStrategy
 import keiyoushi.utils.asJsoup
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -21,21 +22,21 @@ abstract class PornComix : KeiSource() {
 
     // ======================== Popular ========================
 
-    override suspend fun getPopularManga(page: Int): MangasPage = if (page == 1) {
+    override suspend fun getPopularMangaList(page: Int): MangasPage = if (page == 1) {
         parseMangaList("$baseUrl/allmultking/".toHttpUrl())
     } else {
         parseMangaList("$baseUrl/allmultking/page/$page/".toHttpUrl())
     }
 
     private suspend fun parseMangaList(url: HttpUrl): MangasPage {
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("#loops-wrapper article").map { element ->
             SManga.create().apply {
                 val anchor = element.selectFirst("h2.post-title a")!!
                 setUrlWithoutDomain(anchor.attr("href"))
                 title = anchor.text()
 
-                thumbnail_url = element.selectFirst("img")?.let { img ->
+                thumbnailUrl = element.selectFirst("img")?.let { img ->
                     img.absUrl("data-pagespeed-lazy-src")
                         .ifEmpty { img.absUrl("data-src") }
                         .ifEmpty { img.absUrl("src") }
@@ -48,12 +49,12 @@ abstract class PornComix : KeiSource() {
 
     // ======================== Latest (disabled) ========================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     // ======================== Search ========================
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
-        if (query.isBlank()) return getPopularManga(page)
+        if (query.isBlank()) return getPopularMangaList(page)
 
         val url = baseUrl.toHttpUrl().newBuilder().apply {
             if (page > 1) {
@@ -68,33 +69,33 @@ abstract class PornComix : KeiSource() {
 
     // ======================== Details ========================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate {
-        val details = if (fetchDetails) fetchMangaDetails(manga) else manga
-        val chapterList = if (fetchChapters) {
-            listOf(
-                SChapter.create().apply {
-                    name = "CHAPTER"
-                    setUrlWithoutDomain(manga.url)
-                },
-            )
-        } else {
-            chapters
-        }
-
-        return SMangaUpdate(details, chapterList)
-    }
+    ): SMangaUpdate = SMangaUpdate(
+        manga = { if (fetchDetails) fetchMangaDetails(manga) else manga },
+        chapters = {
+            if (fetchChapters) {
+                listOf(
+                    SChapter.create().apply {
+                        name = "CHAPTER"
+                        setUrlWithoutDomain(manga.url)
+                    },
+                )
+            } else {
+                chapters
+            }
+        },
+    )
 
     private suspend fun fetchMangaDetails(manga: SManga): SManga {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         manga.title = document.selectFirst("h1.post-title, h1.entry-title")!!.text()
 
-        manga.thumbnail_url = document.selectFirst(
+        manga.thumbnailUrl = document.selectFirst(
             "div.post-inner img, div.entry-content img, article img",
         )?.let { img ->
             img.absUrl("data-pagespeed-lazy-src")
@@ -111,11 +112,11 @@ abstract class PornComix : KeiSource() {
             .map { it.text() }
             .filter { it.isNotEmpty() }
         if (tags.isNotEmpty()) {
-            manga.genre = tags.joinToString()
+            manga.genres = tags
         }
 
-        manga.status = SManga.COMPLETED
-        manga.update_strategy = UpdateStrategy.ONLY_FETCH_ONCE
+        manga.status = SManga.Status.COMPLETED
+        manga.updateStrategy = UpdateStrategy.ONLY_FETCH_ONCE
 
         return manga
     }
@@ -123,7 +124,7 @@ abstract class PornComix : KeiSource() {
     // ======================== Pages ========================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val pswp = document.select(".pswp-gallery__item")
 
         if (pswp.isNotEmpty()) {

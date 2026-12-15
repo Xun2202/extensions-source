@@ -9,15 +9,17 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
+import keiyoushi.network.fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -46,10 +48,10 @@ abstract class FalcoScan : KeiSource() {
         .addInterceptor(::readerInterceptor)
 
     // The ranking page is permanently in maintenance, the full catalogue is used instead
-    override suspend fun getPopularManga(page: Int): MangasPage = parseMangaList(client.get("$baseUrl/comics").asJsoup(), "a.falco-card")
+    override suspend fun getPopularMangaList(page: Int): MangasPage = parseMangaList(client.get("$baseUrl/comics", Fetch.DOCUMENT).asJsoup(), "a.falco-card")
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = parseMangaList(
-        client.get(baseUrl).asJsoup(),
+    override suspend fun getLatestMangaList(page: Int): MangasPage = parseMangaList(
+        client.get(baseUrl, Fetch.DOCUMENT).asJsoup(),
         "section:has(h2:containsOwn(Recientemente actualizado)) a.falco-card",
     )
 
@@ -70,7 +72,7 @@ abstract class FalcoScan : KeiSource() {
             }
         }
 
-        return parseMangaList(client.get(urlBuilder.build()).asJsoup(), "a.falco-card")
+        return parseMangaList(client.get(urlBuilder.build(), Fetch.DOCUMENT).asJsoup(), "a.falco-card")
     }
 
     private fun parseMangaList(document: Document, selector: String): MangasPage {
@@ -78,7 +80,7 @@ abstract class FalcoScan : KeiSource() {
             SManga.create().apply {
                 setUrlWithoutDomain(element.absUrl("href"))
                 title = element.selectFirst(".info h4")!!.text()
-                thumbnail_url = element.selectFirst(".cover img")?.absUrl("src")
+                thumbnailUrl = element.selectFirst(".cover img")?.absUrl("src")
             }
         }.distinctBy { it.url }
         return MangasPage(mangas, false)
@@ -92,30 +94,30 @@ abstract class FalcoScan : KeiSource() {
         StatusFilter(),
     )
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         val details = SManga.create().apply {
             title = document.selectFirst(".series-main h1")!!.text()
             description = document.selectFirst(".series-main p.desc")?.text()
-            genre = document.select(".series-main .falco-tag").joinToString { it.text() }
-            thumbnail_url = document.selectFirst(".series-cover")?.attr("style")
+            genres = document.select(".series-main .falco-tag").map { it.text() }
+            thumbnailUrl = document.selectFirst(".series-cover")?.attr("style")
                 ?.let { COVER_REGEX.find(it)?.groupValues?.get(1) }
             author = document.infoValue("Autor")
             artist = document.infoValue("Artista")
-            status = document.infoValue("Status")?.parseStatus() ?: SManga.UNKNOWN
+            status = document.infoValue("Status")?.parseStatus() ?: SManga.Status.UNKNOWN
         }
 
         val chapterList = document.select("a.chapter-card").map { element ->
             SChapter.create().apply {
                 setUrlWithoutDomain(element.absUrl("href"))
                 name = element.selectFirst(".ch-name")!!.text()
-                date_upload = dateFormat.tryParseDate(element.selectFirst(".ch-date")?.text())
+                dateUpload = dateFormat.tryParseDate(element.selectFirst(".ch-date")?.text())
             }
         }
 
@@ -128,7 +130,7 @@ abstract class FalcoScan : KeiSource() {
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val chapterUrl = getChapterUrl(chapter)
-        val document = client.get(chapterUrl).asJsoup()
+        val document = client.get(chapterUrl, Fetch.DOCUMENT).asJsoup()
         document.selectFirst("#canvas-reader")?.attr("data-token")?.let { tokens[chapterUrl] = it }
 
         return document.select("#canvas-reader .cap-canvas").mapIndexed { i, element ->
@@ -144,7 +146,7 @@ abstract class FalcoScan : KeiSource() {
     private val tokens = ConcurrentHashMap<String, String>()
 
     private fun fetchToken(chapterUrl: String): String {
-        val response = client.newCall(Request.Builder().url(chapterUrl).headers(headers).build()).execute()
+        val response = client.newCall(Request.Builder().url(chapterUrl).headers(headers).fetch(Fetch.DOCUMENT).build()).execute()
         val token = Jsoup.parse(response.body.string()).selectFirst("#canvas-reader")!!.attr("data-token")
         tokens[chapterUrl] = token
         return token
@@ -216,11 +218,11 @@ abstract class FalcoScan : KeiSource() {
     }
 
     private fun String.parseStatus() = when (this.lowercase()) {
-        "en emisión" -> SManga.ONGOING
-        "finalizado" -> SManga.COMPLETED
-        "cancelado" -> SManga.CANCELLED
-        "en espera" -> SManga.ON_HIATUS
-        else -> SManga.UNKNOWN
+        "en emisión" -> SManga.Status.ONGOING
+        "finalizado" -> SManga.Status.COMPLETED
+        "cancelado" -> SManga.Status.CANCELLED
+        "en espera" -> SManga.Status.ON_HIATUS
+        else -> SManga.Status.UNKNOWN
     }
 
     @Serializable

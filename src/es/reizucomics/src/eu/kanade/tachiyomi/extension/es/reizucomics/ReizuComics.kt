@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.es.reizucomics
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonRequestBody
 import keiyoushi.utils.tryParse
@@ -24,7 +25,6 @@ import kotlin.time.Instant
 
 @Source
 abstract class ReizuComics : KeiSource() {
-
     private val apiUrl = "https://zrydzcqveheuwviyerto.supabase.co/rest/v1"
     private val cdnUrl = "https://cdn.reizucomics.com"
 
@@ -39,7 +39,7 @@ abstract class ReizuComics : KeiSource() {
     private val comicSelect = "id,slug,title,description,cover_image_url,cover_r2_key,genres,status,work_type,has_adult_content"
     private val uuidRegex = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val limit = pageSize * page
         val body = buildJsonObject {
             put("p_days", JsonNull)
@@ -49,7 +49,7 @@ abstract class ReizuComics : KeiSource() {
             put("p_language", "es")
             put("p_limit", limit)
         }.toJsonRequestBody()
-        val rows = client.post("$apiUrl/rpc/get_comics_by_period_views", apiHeaders, body)
+        val rows = client.post("$apiUrl/rpc/get_comics_by_period_views", apiHeaders, Fetch.XHR, body)
             .parseAs<List<RankingRow>>()
             .filter { it.work_type != "novel" }
         val entries = rows
@@ -59,7 +59,7 @@ abstract class ReizuComics : KeiSource() {
         return MangasPage(entries, rows.size >= limit)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val offset = (page - 1) * pageSize
         val body = buildJsonObject {
             put("p_locale", "es")
@@ -79,7 +79,7 @@ abstract class ReizuComics : KeiSource() {
             put("p_offset", offset)
             put("p_limit", pageSize)
         }.toJsonRequestBody()
-        val rows = client.post("$apiUrl/rpc/get_comics_by_recent_chapter", apiHeaders, body)
+        val rows = client.post("$apiUrl/rpc/get_comics_by_recent_chapter", apiHeaders, Fetch.XHR, body)
             .parseAs<List<RecentRow>>()
         val total = rows.firstOrNull()?.total_count ?: 0
         val entries = rows
@@ -102,7 +102,7 @@ abstract class ReizuComics : KeiSource() {
             .addQueryParameter("limit", pageSize.toString())
             .addQueryParameter("offset", ((page - 1) * pageSize).toString())
             .build()
-        val rows = client.get(url, apiHeaders)
+        val rows = client.get(url, apiHeaders, Fetch.XHR)
             .parseAs<List<ComicRow>>()
             .filter { it.work_type != "novel" }
         return MangasPage(rows.map { it.toSManga() }, rows.size >= pageSize)
@@ -119,13 +119,13 @@ abstract class ReizuComics : KeiSource() {
             .addQueryParameter(column, "eq.$value")
             .addQueryParameter("limit", "1")
             .build()
-        return client.get(requestUrl, apiHeaders)
+        return client.get(requestUrl, apiHeaders, Fetch.XHR)
             .parseAs<List<ComicRow>>()
             .firstOrNull()
             ?.toSManga()
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -137,7 +137,7 @@ abstract class ReizuComics : KeiSource() {
             .addQueryParameter("is_published", "eq.true")
             .addQueryParameter("order", "chapter_number.desc")
             .build()
-        val rows = client.get(url, apiHeaders).parseAs<List<ChapterRow>>()
+        val rows = client.get(url, apiHeaders, Fetch.XHR).parseAs<List<ChapterRow>>()
         val details = rows.firstOrNull()?.comics?.toSManga() ?: manga
         return SMangaUpdate(details, rows.toSChapters(manga.url))
     }
@@ -155,7 +155,7 @@ abstract class ReizuComics : KeiSource() {
             .addQueryParameter("limit", "1")
             .addQueryParameter("id", "eq.$chapterId")
             .build()
-        val row = client.get(url, apiHeaders)
+        val row = client.get(url, apiHeaders, Fetch.XHR)
             .parseAs<List<ChapterPages>>()
             .firstOrNull()
             ?: throw Exception("Capítulo no encontrado")
@@ -168,30 +168,30 @@ abstract class ReizuComics : KeiSource() {
     private fun ComicRow.toSManga(): SManga = SManga.create().apply {
         url = id
         title = this@toSManga.title?.takeIf { it.isNotBlank() } ?: slug ?: "Sin título"
-        thumbnail_url = resolveMediaUrl(cover_image_url)
+        thumbnailUrl = resolveMediaUrl(cover_image_url)
             .ifBlank { resolveMediaUrl(cover_r2_key) }
             .ifBlank { null }
         description = this@toSManga.description
-        genre = genres?.joinToString(", ")
+        genres = this@toSManga.genres.orEmpty()
         status = parseStatus(this@toSManga.status)
     }
 
     private fun RankingRow.toSManga(): SManga = SManga.create().apply {
         url = comicId
         title = this@toSManga.title?.takeIf { it.isNotBlank() } ?: slug ?: "Sin título"
-        thumbnail_url = resolveMediaUrl(cover_image_url)
+        thumbnailUrl = resolveMediaUrl(cover_image_url)
             .ifBlank { resolveMediaUrl(cover_r2_key) }
             .ifBlank { null }
-        genre = genres?.joinToString(", ")
+        genres = this@toSManga.genres.orEmpty()
     }
 
     private fun RecentRow.toSManga(): SManga = SManga.create().apply {
         url = id
         title = this@toSManga.title?.takeIf { it.isNotBlank() } ?: slug ?: "Sin título"
-        thumbnail_url = resolveMediaUrl(cover_image_url)
+        thumbnailUrl = resolveMediaUrl(cover_image_url)
             .ifBlank { resolveMediaUrl(cover_r2_key) }
             .ifBlank { null }
-        genre = genres?.joinToString(", ")
+        genres = this@toSManga.genres.orEmpty()
         status = parseStatus(this@toSManga.status)
     }
 
@@ -204,16 +204,16 @@ abstract class ReizuComics : KeiSource() {
             this@toSChapter.title?.takeIf { it.isNotBlank() }?.let { append(": ").append(it) }
             if (this@toSChapter.is_locked == true) append(" 🔒")
         }
-        chapter_number = this@toSChapter.chapter_number?.toFloat() ?: 0f
-        date_upload = this@toSChapter.published_at?.let { Instant.tryParse(it) } ?: 0L
+        chapterNumber = this@toSChapter.chapter_number?.toFloat() ?: 0f
+        dateUpload = this@toSChapter.published_at?.let { Instant.tryParse(it) } ?: 0L
     }
 
-    private fun parseStatus(status: String?): Int = when (status) {
-        "completed" -> SManga.COMPLETED
-        "paused", "hiatus" -> SManga.ON_HIATUS
-        "ongoing" -> SManga.ONGOING
-        "cancelled" -> SManga.CANCELLED
-        else -> SManga.UNKNOWN
+    private fun parseStatus(status: String?): SManga.Status = when (status) {
+        "completed" -> SManga.Status.COMPLETED
+        "paused", "hiatus" -> SManga.Status.ON_HIATUS
+        "ongoing" -> SManga.Status.ONGOING
+        "cancelled" -> SManga.Status.CANCELLED
+        else -> SManga.Status.UNKNOWN
     }
 
     private fun formatChapterNumber(number: Double?): String {

@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "Manhastro"
-    versionCode = 0
+    versionCode = 2
     contentWarning = ContentWarning.NSFW // or MIXED, please confirm
-    libVersion = "1.6"
 
     source {
         lang = "pt-BR"

@@ -2,14 +2,15 @@ package eu.kanade.tachiyomi.extension.en.heytoon
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.firstInstanceOrNull
@@ -24,19 +25,18 @@ import java.util.Locale
 
 @Source
 abstract class HeyToon : KeiSource() {
-
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         if (page != 1) {
             return getSearchMangaList(page - 1, "", SortFilter.popular)
         }
 
-        val document = client.get(baseUrl).asJsoup()
+        val document = client.get(baseUrl, Fetch.DOCUMENT).asJsoup()
 
         val entries = document.select("section[class*=slider]:has(h2:matches((?i)popular|trending)) a").map { element ->
             SManga.create().apply {
                 setUrlWithoutDomain(element.absUrl("href"))
                 title = element.text()
-                thumbnail_url = element.selectFirst("img[alt!=badge]")
+                thumbnailUrl = element.selectFirst("img[alt!=badge]")
                     ?.absUrl("data-src")
             }
         }
@@ -44,7 +44,7 @@ abstract class HeyToon : KeiSource() {
         return MangasPage(entries, hasNextPage = true)
     }
 
-    override suspend fun getLatestUpdates(page: Int) = getSearchMangaList(page, "", SortFilter.latest)
+    override suspend fun getLatestMangaList(page: Int) = getSearchMangaList(page, "", SortFilter.latest)
 
     override fun getFilterList(data: JsonElement?) = FilterList(
         Filter.Header("Doesn't work with text search"),
@@ -70,14 +70,14 @@ abstract class HeyToon : KeiSource() {
             }
         }.build()
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
 
         val entries = document.select("div[class*=comicItem] a").map { element ->
             SManga.create().apply {
                 setUrlWithoutDomain(element.absUrl("href"))
                 with(element.selectFirst("img[alt!=badge]")!!) {
                     title = attr("title")
-                    thumbnail_url = absUrl("data-src")
+                    thumbnailUrl = absUrl("data-src")
                 }
             }
         }
@@ -96,13 +96,13 @@ abstract class HeyToon : KeiSource() {
             .set("X-Requested-With", "XMLHttpRequest")
             .build()
 
-        val data = client.get(url, ajaxHeaders).parseAs<List<Comic>>()
+        val data = client.get(url, ajaxHeaders, Fetch.XHR).parseAs<List<Comic>>()
 
         val entries = data.map { comic ->
             SManga.create().apply {
                 setUrlWithoutDomain(comic.url)
                 title = comic.title
-                thumbnail_url = comic.cover
+                thumbnailUrl = comic.cover
             }
         }
 
@@ -116,26 +116,26 @@ abstract class HeyToon : KeiSource() {
         @SerialName("raw_thumb") val cover: String? = null,
     )
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         val details = SManga.create().apply {
             title = document.selectFirst("#titleSubWrapper h1.titCon")!!.text()
             description = document.selectFirst("#modal_detail .cont_area p")?.text()
-            genre = document.select("#modal_detail a[href*=genres]").eachText().joinToString()
-            thumbnail_url = document.selectFirst("meta[property=og:image]")?.attr("content")
+            genres = document.select("#modal_detail a[href*=genres]").eachText()
+            thumbnailUrl = document.selectFirst("meta[property=og:image]")?.attr("content")
             status = with(document.select(".badgeArea span").eachText()) {
                 if (contains("Up")) {
-                    SManga.ONGOING
+                    SManga.Status.ONGOING
                 } else if (contains("Completed")) {
-                    SManga.COMPLETED
+                    SManga.Status.COMPLETED
                 } else {
-                    SManga.UNKNOWN
+                    SManga.Status.UNKNOWN
                 }
             }
         }
@@ -144,7 +144,7 @@ abstract class HeyToon : KeiSource() {
             SChapter.create().apply {
                 setUrlWithoutDomain(it.absUrl("href"))
                 name = it.selectFirst(".comicInfo p.episodeStitle")!!.text()
-                date_upload = dateFormat.tryParseDate(it.selectFirst(".comicInfo .episodeDate")?.text())
+                dateUpload = dateFormat.tryParseDate(it.selectFirst(".comicInfo .episodeDate")?.text())
             }
         }.asReversed()
 
@@ -154,7 +154,7 @@ abstract class HeyToon : KeiSource() {
     private val dateFormat = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.ENGLISH)
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
 
         return document.select("#comicContent img").mapIndexed { index, img ->
             Page(index, imageUrl = img.absUrl("src"))

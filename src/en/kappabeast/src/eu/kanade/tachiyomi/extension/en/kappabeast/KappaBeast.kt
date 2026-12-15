@@ -2,15 +2,16 @@ package eu.kanade.tachiyomi.extension.en.kappabeast
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import kotlinx.serialization.json.JsonElement
@@ -30,9 +31,9 @@ abstract class KappaBeast : KeiSource() {
         rateLimit(3)
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = fetchMangas(page, "", "", "", "", "")
+    override suspend fun getPopularMangaList(page: Int): MangasPage = fetchMangas(page, "", "", "", "", "")
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = fetchMangas(page, "", "", "", "", "updatedAt:desc")
+    override suspend fun getLatestMangaList(page: Int): MangasPage = fetchMangas(page, "", "", "", "", "updatedAt:desc")
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val genre = filters.firstInstanceOrNull<GenreFilter>()?.value.orEmpty()
@@ -66,7 +67,7 @@ abstract class KappaBeast : KeiSource() {
             addParam("sort[0]", sort)
         }.build()
 
-        val result = client.get(url).parseAs<SearchResponse>()
+        val result = client.get(url, Fetch.XHR).parseAs<SearchResponse>()
         return MangasPage(result.data.map { it.toSManga(cdnUrl) }, result.meta.pagination.hasNextPage())
     }
 
@@ -80,7 +81,7 @@ abstract class KappaBeast : KeiSource() {
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/series/${manga.url}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -99,7 +100,7 @@ abstract class KappaBeast : KeiSource() {
             .addQueryParameter("pagination[pageSize]", "1")
             .build()
 
-        val data = client.get(url).parseAs<SearchResponse>().data.first()
+        val data = client.get(url, Fetch.XHR).parseAs<SearchResponse>().data.first()
         return SMangaUpdate(data.toSManga(cdnUrl), data.toSChapters())
     }
 
@@ -113,7 +114,7 @@ abstract class KappaBeast : KeiSource() {
             .addQueryParameter("pagination[pageSize]", "1")
             .build()
 
-        val data = client.get(api).parseAs<SearchResponse>().data.firstOrNull() ?: return null
+        val data = client.get(api, Fetch.XHR).parseAs<SearchResponse>().data.firstOrNull() ?: return null
         return data.toSManga(cdnUrl).apply { initialized = true }
     }
 
@@ -129,7 +130,7 @@ abstract class KappaBeast : KeiSource() {
             .addQueryParameter("pagination[pageSize]", "1")
             .build()
 
-        val html = client.get(url).parseAs<ChapterPageResponse>().data.firstOrNull()?.htmlContent
+        val html = client.get(url, Fetch.XHR).parseAs<ChapterPageResponse>().data.firstOrNull()?.htmlContent
             ?: return emptyList()
         return Jsoup.parseBodyFragment(html, baseUrl).select("div.separator > a").mapIndexed { i, element ->
             Page(i, imageUrl = element.absUrl("href").toHttpUrl().newBuilder().setPathSegment(4, "s0").build().toString())

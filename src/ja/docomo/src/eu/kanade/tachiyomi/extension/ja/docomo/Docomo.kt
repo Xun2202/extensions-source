@@ -1,18 +1,19 @@
 package eu.kanade.tachiyomi.extension.ja.docomo
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
 import keiyoushi.lib.publus.PublusContent
 import keiyoushi.lib.publus.PublusInterceptor
 import keiyoushi.lib.publus.fetchPages
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.textOrNull
@@ -42,15 +43,15 @@ abstract class Docomo : KeiSource() {
         }
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$baseUrl/ranking/all/".toHttpUrl().newBuilder()
             .addQueryParameter("s", "daily")
             .addQueryParameter("page", page.toString())
             .build()
-        return client.get(url).toMangasPage()
+        return client.get(url, Fetch.DOCUMENT).toMangasPage()
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val url = "$baseUrl/search/".toHttpUrl().newBuilder()
@@ -60,7 +61,7 @@ abstract class Docomo : KeiSource() {
             .addQueryParameter("t", "2")
             .addQueryParameter("ss", "1")
             .build()
-        return client.get(url).toMangasPage()
+        return client.get(url, Fetch.DOCUMENT).toMangasPage()
     }
 
     private fun Response.toMangasPage(): MangasPage {
@@ -69,7 +70,7 @@ abstract class Docomo : KeiSource() {
             SManga.create().apply {
                 setUrlWithoutDomain(it.selectFirst("a[href*=/item/]")!!.absUrl("href"))
                 title = it.selectFirst(".m-basic-card__title, .m-card-light__title")!!.text()
-                thumbnail_url = it.selectFirst("img.cd-cover")?.absUrl("src")
+                thumbnailUrl = it.selectFirst("img.cd-cover")?.absUrl("src")
             }
         }
 
@@ -85,19 +86,19 @@ abstract class Docomo : KeiSource() {
         return MangasPage(mangas, hasNextPage)
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val details = SManga.create().apply {
             title = document.selectFirst("h1.p-header__title")!!.text()
             author = document.select(".p-information__author-list li a").joinToString { it.text() }
             description = document.selectFirst(".o-product-information__summary-text")?.textOrNull()
-            thumbnail_url = document.selectFirst(".p-cover__image img")?.absUrl("src")
-            genre = document.select(".m-data-list__name:contains(ジャンル) + .m-data-list__data a").joinToString { it.text() }
+            thumbnailUrl = document.selectFirst(".p-cover__image img")?.absUrl("src")
+            genres = document.select(".m-data-list__name:contains(ジャンル) + .m-data-list__data a").map { it.text() }
         }
 
         if (!fetchChapters) return SMangaUpdate(details, chapters)
@@ -111,7 +112,7 @@ abstract class Docomo : KeiSource() {
                     .addQueryParameter("order", "a")
                     .addQueryParameter("page", page.toString())
                     .build()
-                val result = client.get(contentsUrl).parseAs<ChaptersResponse>()
+                val result = client.get(contentsUrl, Fetch.XHR).parseAs<ChaptersResponse>()
                 Jsoup.parseBodyFragment(result.html).select(".o-series-list__card-item").mapTo(this) {
                     SChapter.create().apply {
                         url = it.selectFirst(".o-series-list__card")!!.attr("data-product_id")
@@ -142,13 +143,13 @@ abstract class Docomo : KeiSource() {
         .toString()
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val sesid = client.get(getChapterUrl(chapter)).asJsoup().selectFirst("#mwrs4b-params")!!.attr("data-sesid")
+        val sesid = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup().selectFirst("#mwrs4b-params")!!.attr("data-sesid")
         val body = FormBody.Builder()
             .add("cid", chapter.url)
             .add("sesid", sesid)
             .build()
 
-        val contentUrl = client.post("$sessionUrl/responder/sessionValidate", body).parseAs<PublusContent>().url!!
+        val contentUrl = client.post("$sessionUrl/responder/sessionValidate", Fetch.XHR, body).parseAs<PublusContent>().url!!
         return client.fetchPages(contentUrl)
     }
 }

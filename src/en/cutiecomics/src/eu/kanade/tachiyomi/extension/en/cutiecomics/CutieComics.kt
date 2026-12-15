@@ -1,17 +1,18 @@
 package eu.kanade.tachiyomi.extension.en.cutiecomics
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
-import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.source.model.UpdateStrategy
 import keiyoushi.utils.asJsoup
 import okhttp3.FormBody
 import okhttp3.HttpUrl
@@ -30,7 +31,7 @@ abstract class CutieComics : KeiSource() {
     }
 
     // ============================== Popular ===============================
-    override suspend fun getPopularManga(page: Int): MangasPage = parseMangaList(client.get("$baseUrl/page/$page").asJsoup())
+    override suspend fun getPopularMangaList(page: Int): MangasPage = parseMangaList(client.get("$baseUrl/page/$page", Fetch.DOCUMENT).asJsoup())
 
     private fun parseMangaList(document: Document): MangasPage {
         val mangas = document.select("#dle-content > div.w25").map { element ->
@@ -39,7 +40,7 @@ abstract class CutieComics : KeiSource() {
                     title = ownText()
                     setUrlWithoutDomain(attr("href"))
                 }
-                thumbnail_url = element.selectFirst("a > img")?.absUrl("src")
+                thumbnailUrl = element.selectFirst("a > img")?.absUrl("src")
             }
         }
 
@@ -49,14 +50,14 @@ abstract class CutieComics : KeiSource() {
     }
 
     // =============================== Latest ===============================
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     // =============================== Search ===============================
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host != baseUrlHost) return null
         val id = url.pathSegments.getOrNull(0)?.takeIf { it.isNotEmpty() } ?: return null
 
-        val response = client.get("$baseUrl/$id")
+        val response = client.get("$baseUrl/$id", Fetch.DOCUMENT)
         val responseUrl = response.request.url.toString()
         return parseDetails(response.asJsoup()).apply {
             setUrlWithoutDomain(responseUrl)
@@ -73,25 +74,25 @@ abstract class CutieComics : KeiSource() {
             .add("result_from", "${(page - 1) * 20 + 1}")
             .add("story", query)
             .build()
-        return parseMangaList(client.post("$baseUrl/index.php?do=search", body).asJsoup())
+        return parseMangaList(client.post("$baseUrl/index.php?do=search", Fetch.DOCUMENT, body).asJsoup())
     }
 
     // =========================== Manga Details ============================
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val updatedManga = if (fetchDetails) {
-            parseDetails(client.get(getMangaUrl(manga)).asJsoup()).apply { url = manga.url }
+            parseDetails(client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()).apply { url = manga.url }
         } else {
             manga
         }
 
         val chapter = SChapter.create().apply {
             url = manga.url
-            chapter_number = 1F
+            chapterNumber = 1F
             name = "Chapter"
         }
 
@@ -99,17 +100,17 @@ abstract class CutieComics : KeiSource() {
     }
 
     private fun parseDetails(document: Document) = SManga.create().apply {
-        status = SManga.COMPLETED
-        update_strategy = UpdateStrategy.ONLY_FETCH_ONCE
+        status = SManga.Status.COMPLETED
+        updateStrategy = UpdateStrategy.ONLY_FETCH_ONCE
 
         title = document.selectFirst("h1#page-title")!!.text()
-        thumbnail_url = document.selectFirst("div.galery > img")?.absUrl("src")
-        genre = document.select("h3.field-label ~ span").joinToString { it.text() }
+        thumbnailUrl = document.selectFirst("div.galery > img")?.absUrl("src")
+        genres = document.select("h3.field-label ~ span").map { it.text() }
     }
 
     // =============================== Pages ================================
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         return document.select("div.galery > img").mapIndexed { index, item ->
             Page(index, imageUrl = item.absUrl("src"))
         }

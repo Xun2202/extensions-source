@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.zh.mh1234
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -25,7 +26,7 @@ abstract class MH1234 : KeiSource() {
 
     // Popular Page
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = baseUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("category")
             addPathSegment("order")
@@ -35,12 +36,12 @@ abstract class MH1234 : KeiSource() {
                 addPathSegment(page.toString())
             }
         }.build()
-        return mangaListParse(client.get(url))
+        return mangaListParse(client.get(url, Fetch.DOCUMENT))
     }
 
     // Latest Page
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = baseUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("category")
             addPathSegment("order")
@@ -51,14 +52,14 @@ abstract class MH1234 : KeiSource() {
             }
         }.build()
 
-        return mangaListParse(client.get(url))
+        return mangaListParse(client.get(url, Fetch.DOCUMENT))
     }
 
     // Search Page
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host != baseUrl.toHttpUrl().host) return null
-        return parseMangaDetails(client.get(url).asJsoup())
+        return parseMangaDetails(client.get(url, Fetch.DOCUMENT).asJsoup())
     }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList) = if (query.isNotBlank()) {
@@ -70,7 +71,7 @@ abstract class MH1234 : KeiSource() {
                 addPathSegment(page.toString())
             }
         }.build()
-        mangaListParse(client.get(url))
+        mangaListParse(client.get(url, Fetch.DOCUMENT))
     } else {
         val genre = filters.firstInstanceOrNull<GenreFilter>()?.selected?.second ?: "0"
         val status = filters.firstInstanceOrNull<StatusFilter>()?.selected?.second ?: "0"
@@ -89,7 +90,7 @@ abstract class MH1234 : KeiSource() {
                 addPathSegment(page.toString())
             }
         }.build()
-        mangaListParse(client.get(url))
+        mangaListParse(client.get(url, Fetch.DOCUMENT))
     }
 
     // Shared manga list parsing
@@ -105,19 +106,19 @@ abstract class MH1234 : KeiSource() {
         element.selectFirst("a.comic-card__link")!!.let {
             setUrlWithoutDomain(it.absUrl("href"))
             title = it.selectFirst(".comic-card__title")!!.text()
-            thumbnail_url = it.selectFirst("img.comic-card__image")?.absUrl("data-src")
+            thumbnailUrl = it.selectFirst("img.comic-card__image")?.absUrl("data-src")
         }
     }
 
     // Manga Detail + Chapters
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(
             manga = parseMangaDetails(document),
             chapters = parseChapterList(document),
@@ -129,11 +130,11 @@ abstract class MH1234 : KeiSource() {
 
         title = document.selectFirst("#mintWorkTitle")?.text().orEmpty()
         author = info.getOrNull(0)?.text()?.removeSuffix(" 著")
-        genre = info.getOrNull(1)?.ownText()?.split(" ")?.joinToString()
+        genres = info.getOrNull(1)?.ownText()?.split(" ").orEmpty()
         status = when (info.getOrNull(1)?.selectFirst(".mint-tag")?.text()) {
-            "连载" -> SManga.ONGOING
-            "完结" -> SManga.COMPLETED
-            else -> SManga.UNKNOWN
+            "连载" -> SManga.Status.ONGOING
+            "完结" -> SManga.Status.COMPLETED
+            else -> SManga.Status.UNKNOWN
         }
         description = document.selectFirst("#mintIntroPanel > div")?.text()
 
@@ -149,7 +150,7 @@ abstract class MH1234 : KeiSource() {
             SChapter.create().apply {
                 setUrlWithoutDomain(element.absUrl("href"))
                 name = title
-                chapter_number = (chapters.size - index).toFloat()
+                chapterNumber = (chapters.size - index).toFloat()
             }
         }
     }
@@ -158,8 +159,8 @@ abstract class MH1234 : KeiSource() {
 
     override val supportsRelatedMangas = true
 
-    override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> {
-        val doc = client.get(getMangaUrl(manga)).asJsoup()
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> {
+        val doc = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         return doc.select(".mint-section:has(h2:contains(喜欢这部的也在看)) .mint-cover-card").mapNotNull {
             val name = it.selectFirst("h3")?.text()?.takeIf(String::isNotBlank) ?: return@mapNotNull null
@@ -167,7 +168,7 @@ abstract class MH1234 : KeiSource() {
             SManga.create().apply {
                 title = name
                 setUrlWithoutDomain(it.absUrl("href"))
-                thumbnail_url = it.selectFirst("img")?.absUrl("src")
+                thumbnailUrl = it.selectFirst("img")?.absUrl("src")
             }
         }
     }
@@ -175,12 +176,12 @@ abstract class MH1234 : KeiSource() {
     // Manga View Page
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        var response = client.get(getChapterUrl(chapter))
+        var response = client.get(getChapterUrl(chapter), Fetch.DOCUMENT)
         // Handle redirection to reader in JS
         val url = REPLACE_URL_REGEX.find(response.peekBody(10240).string())?.groupValues?.get(1)
         if (url != null) {
             response.close()
-            response = client.get(url)
+            response = client.get(url, Fetch.DOCUMENT)
         }
 
         val document = response.asJsoup()
@@ -194,7 +195,7 @@ abstract class MH1234 : KeiSource() {
     override val supportsFilterFetching = true
 
     override suspend fun fetchFilterData(): JsonElement {
-        val doc = client.get("$baseUrl/category/").asJsoup()
+        val doc = client.get("$baseUrl/category/", Fetch.DOCUMENT).asJsoup()
 
         return doc.select("a.filter-tag").associate {
             it.text() to it.attr("href").substringAfterLast("/")

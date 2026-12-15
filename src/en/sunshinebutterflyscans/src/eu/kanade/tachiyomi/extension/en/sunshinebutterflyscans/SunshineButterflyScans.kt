@@ -1,18 +1,19 @@
 package eu.kanade.tachiyomi.extension.en.sunshinebutterflyscans
 
 import android.util.Base64
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.DEFAULT_CACHE_CONTROL
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.aesCbc
 import keiyoushi.utils.aesDecrypt
 import keiyoushi.utils.firstInstance
@@ -37,7 +38,6 @@ abstract class SunshineButterflyScans : KeiSource() {
     }
 
     private fun apiHeaders() = headersBuilder().apply {
-        add("Accept", "*/*")
     }.build()
 
     @Volatile
@@ -54,7 +54,7 @@ abstract class SunshineButterflyScans : KeiSource() {
         mutex.withLock {
             if (!initialized) {
                 initialized = true
-                chaptersData = client.get("$baseUrl/json/chapters.json", apiHeaders()).parseAs<List<EntryDto>>().groupBy {
+                chaptersData = client.get("$baseUrl/json/chapters.json", apiHeaders(), Fetch.XHR).parseAs<List<EntryDto>>().groupBy {
                     it.series
                 }.values.map { it.sortedByDescending { it.num } }
             }
@@ -65,7 +65,7 @@ abstract class SunshineButterflyScans : KeiSource() {
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val mangaList = getChaptersData().sortedBy {
             it.first().series
         }.map {
@@ -77,7 +77,7 @@ abstract class SunshineButterflyScans : KeiSource() {
 
     // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val mangaList = getChaptersData().sortedByDescending {
             it.first().timestamp.toLongOrNull() ?: Long.MAX_VALUE
         }.map {
@@ -129,7 +129,7 @@ abstract class SunshineButterflyScans : KeiSource() {
         }
 
         return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false)
-            .manga
+            .manga()
             .apply {
                 initialized = true
                 this.url = mangaUrl
@@ -174,7 +174,7 @@ abstract class SunshineButterflyScans : KeiSource() {
 
     // =========================== Manga Updates ============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -209,7 +209,7 @@ abstract class SunshineButterflyScans : KeiSource() {
             }
         }.build()
 
-        val response = client.get(url, headers)
+        val response = client.get(url, headers, Fetch.XHR)
         return if (isGoogleDrive) {
             response.parseAs<GoogleDriveResponseDto>().files.sortedBy {
                 it.name
@@ -223,13 +223,16 @@ abstract class SunshineButterflyScans : KeiSource() {
         }
     }
 
-    override fun imageRequest(page: Page): Request {
+    override fun getImageRequest(page: Page): Request {
         val imgHeaders = headersBuilder().apply {
-            add("Accept", "image/avif,image/webp,*/*")
             add("Host", page.imageUrl!!.toHttpUrl().host)
         }.build()
 
-        return GET(page.imageUrl!!, imgHeaders)
+        return Request.Builder()
+            .url(page.imageUrl!!)
+            .headers(imgHeaders)
+            .cacheControl(DEFAULT_CACHE_CONTROL)
+            .build()
     }
 
     // ============================= Utilities ==============================

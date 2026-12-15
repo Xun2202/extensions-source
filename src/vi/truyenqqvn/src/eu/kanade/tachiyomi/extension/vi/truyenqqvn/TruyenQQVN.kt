@@ -2,15 +2,16 @@ package eu.kanade.tachiyomi.extension.vi.truyenqqvn
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -34,16 +35,15 @@ import kotlin.time.Duration.Companion.seconds
 
 @Source
 abstract class TruyenQQVN : KeiSource() {
-
     override fun OkHttpClient.Builder.configureClient() = rateLimit(2, 1.seconds)
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage = parseMangaPage(client.get(listUrl("/truyen-hot", page)))
+    override suspend fun getPopularMangaList(page: Int): MangasPage = parseMangaPage(client.get(listUrl("/truyen-hot", page), Fetch.DOCUMENT))
 
     // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = parseMangaPage(client.get(listUrl("/truyen-moi", page)))
+    override suspend fun getLatestMangaList(page: Int): MangasPage = parseMangaPage(client.get(listUrl("/truyen-moi", page), Fetch.DOCUMENT))
 
     // =============================== Search ===============================
 
@@ -61,7 +61,7 @@ abstract class TruyenQQVN : KeiSource() {
             listUrl(path, page)
         }
 
-        return parseMangaPage(client.get(url))
+        return parseMangaPage(client.get(url, Fetch.DOCUMENT))
     }
 
     private fun listUrl(path: String, page: Int): HttpUrl = "$baseUrl$path".toHttpUrl().newBuilder()
@@ -76,7 +76,7 @@ abstract class TruyenQQVN : KeiSource() {
                 val anchor = element.selectFirst(".info h3 a")!!
                 setUrlWithoutDomain(anchor.absUrl("href"))
                 title = anchor.text()
-                thumbnail_url = element.selectFirst(".cover img")?.absUrl("src")
+                thumbnailUrl = element.selectFirst(".cover img")?.absUrl("src")
             }
         }
 
@@ -98,21 +98,21 @@ abstract class TruyenQQVN : KeiSource() {
         val slug = segments.firstOrNull()?.takeIf { it !in RESERVED_PATHS } ?: return null
         val path = "/$slug"
 
-        return parseMangaDetails(client.get("$baseUrl$path").asJsoup()).apply {
+        return parseMangaDetails(client.get("$baseUrl$path", Fetch.DOCUMENT).asJsoup()).apply {
             setUrlWithoutDomain(path)
         }
     }
 
     // =========================== Manga Details ============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
         // Details and the full chapter list come from the same page.
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         return SMangaUpdate(
             manga = parseMangaDetails(document),
@@ -122,15 +122,15 @@ abstract class TruyenQQVN : KeiSource() {
 
     private fun parseMangaDetails(document: Document): SManga = SManga.create().apply {
         title = document.selectFirst("h1[itemprop=name]")!!.text()
-        thumbnail_url = document.selectFirst(".book-info .poster img")?.absUrl("src")
+        thumbnailUrl = document.selectFirst(".book-info .poster img")?.absUrl("src")
         description = document.selectFirst("[itemprop=description]")?.text()
         // The site writes this placeholder into the author field when it has no real value.
         author = document.metaResult("Tác giả")?.text()?.takeIf { it.isNotEmpty() && it != "Đang cập nhật" }
-        genre = document.select(".book-meta a[href*=/the-loai/]").joinToString { it.text() }
+        genres = document.select(".book-meta a[href*=/the-loai/]").map { it.text() }
         status = when (document.selectFirst(".label-status")?.text()?.lowercase()) {
-            "đang ra" -> SManga.ONGOING
-            "hoàn thành" -> SManga.COMPLETED
-            else -> SManga.UNKNOWN
+            "đang ra" -> SManga.Status.ONGOING
+            "hoàn thành" -> SManga.Status.COMPLETED
+            else -> SManga.Status.UNKNOWN
         }
     }
 
@@ -145,7 +145,7 @@ abstract class TruyenQQVN : KeiSource() {
             val anchor = element.selectFirst("a")!!
             setUrlWithoutDomain(anchor.absUrl("href"))
             name = anchor.text()
-            date_upload = parseChapterDate(element.selectFirst(".item-time")?.text())
+            dateUpload = parseChapterDate(element.selectFirst(".item-time")?.text())
         }
     }
 
@@ -178,7 +178,7 @@ abstract class TruyenQQVN : KeiSource() {
     // =============================== Pages ================================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val images = document.select("img.lazy[data-src]")
 
         // Some series hide their chapters behind a Google sign-in. The session cookie set by
@@ -196,7 +196,7 @@ abstract class TruyenQQVN : KeiSource() {
 
     override val supportsFilterFetching get() = true
 
-    override suspend fun fetchFilterData(): JsonElement = client.get(baseUrl).asJsoup()
+    override suspend fun fetchFilterData(): JsonElement = client.get(baseUrl, Fetch.DOCUMENT).asJsoup()
         .select("a[href*=/the-loai/]")
         .mapNotNull { element ->
             val slug = element.absUrl("href").toHttpUrlOrNull()

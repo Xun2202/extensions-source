@@ -1,16 +1,17 @@
 package eu.kanade.tachiyomi.extension.en.broccolisoup
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
 import keiyoushi.lib.textinterceptor.TextInterceptor
 import keiyoushi.lib.textinterceptor.TextInterceptorHelper
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import okhttp3.OkHttpClient
 import org.jsoup.nodes.Document
@@ -30,14 +31,14 @@ abstract class BroccoliSoup : KeiSource() {
         author = "Secret Pie"
         artist = author
         description = " Hello there! How is the Weather? This comic is made by me, Secret Pie. I am a pie with legs who draws comics and makes music. I am also an entomologist."
-        thumbnail_url = "https://politeandgood.com/assets/images/static/Bocki%20(correct%20size).png"
+        thumbnailUrl = "https://politeandgood.com/assets/images/static/Bocki%20(correct%20size).png"
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = MangasPage(listOf(createManga()), false)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = MangasPage(listOf(createManga()), false)
 
     // Latest
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     // Search
 
@@ -45,14 +46,14 @@ abstract class BroccoliSoup : KeiSource() {
 
     // Details
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val chapterList = if (fetchChapters) {
-            chapterListParse(client.get(getMangaUrl(manga)).asJsoup())
+            chapterListParse(client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup())
         } else {
             chapters
         }
@@ -67,7 +68,7 @@ abstract class BroccoliSoup : KeiSource() {
     private fun createCharacterSummaryChapter(): SChapter = SChapter.create().apply {
         url = "/$characterSummaryPathSlug"
         name = "Characters"
-        chapter_number = 0f
+        chapterNumber = 0f
     }
 
     private fun chapterListParse(document: Document): List<SChapter> {
@@ -109,7 +110,7 @@ abstract class BroccoliSoup : KeiSource() {
 
                             if (chapterNumber != null) {
                                 // Set the chapter number if we have one
-                                chapter_number = chapterNumber.toFloat()
+                                this.chapterNumber = chapterNumber.toFloat()
                             }
 
                             // The chapter list doesn't have the upload date, so we can't set them
@@ -152,7 +153,7 @@ abstract class BroccoliSoup : KeiSource() {
         }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val response = client.get(getChapterUrl(chapter))
+        val response = client.get(getChapterUrl(chapter), Fetch.DOCUMENT)
         val isCharacterSummary = response.request.url.pathSegments.lastOrNull() == characterSummaryPathSlug
         val document = response.asJsoup()
 

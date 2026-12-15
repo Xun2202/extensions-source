@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "RawINU"
-    versionCode = 1
+    versionCode = 2
     contentWarning = ContentWarning.MIXED
-    libVersion = "1.6"
     theme = "fmreader"
 
     source {

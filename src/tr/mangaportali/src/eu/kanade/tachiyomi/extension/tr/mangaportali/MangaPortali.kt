@@ -1,20 +1,19 @@
 package eu.kanade.tachiyomi.extension.tr.mangaportali
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getString
 import keiyoushi.utils.parseAs
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -27,9 +26,9 @@ abstract class MangaPortali : KeiSource() {
         rateLimit(2)
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = seriesPage(page, sort = "popular")
+    override suspend fun getPopularMangaList(page: Int): MangasPage = seriesPage(page, sort = "popular")
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = seriesPage(page, sort = "updated")
+    override suspend fun getLatestMangaList(page: Int): MangasPage = seriesPage(page, sort = "updated")
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val sort = filters.firstInstanceOrNull<SortFilter>()?.toUriPart() ?: "new"
@@ -69,7 +68,7 @@ abstract class MangaPortali : KeiSource() {
             addQueryParameter("page", page.toString())
         }.build()
 
-        val response = client.get(url).parseAs<PagedResponse<SeriesDto>>()
+        val response = client.get(url, Fetch.XHR).parseAs<PagedResponse<SeriesDto>>()
         return MangasPage(response.items.map { it.toSManga() }, response.hasNextPage)
     }
 
@@ -82,31 +81,22 @@ abstract class MangaPortali : KeiSource() {
         }
         val slug = url.pathSegments.getOrNull(1)?.takeIf { it.isNotBlank() } ?: return null
         val manga = SManga.create().apply { this.url = slug }
-        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
     }
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/series/${manga.url}"
 
     override fun getChapterUrl(chapter: SChapter): String = "$baseUrl/reader/${chapter.memo.getString("series")}/${chapter.memo.getString("slug")}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val details = async {
-            if (fetchDetails) {
-                client.get("$baseUrl/api/series/${manga.url}").parseAs<SeriesDto>().toSManga()
-            } else {
-                manga
-            }
-        }
-        val chapterList = async {
-            if (fetchChapters) fetchChapters(manga.url) else chapters
-        }
-        SMangaUpdate(details.await(), chapterList.await())
-    }
+    ): SMangaUpdate = SMangaUpdate(
+        manga = { if (fetchDetails) client.get("$baseUrl/api/series/${manga.url}", Fetch.XHR).parseAs<SeriesDto>().toSManga() else manga },
+        chapters = { if (fetchChapters) fetchChapters(manga.url) else chapters },
+    )
 
     private suspend fun fetchChapters(slug: String): List<SChapter> = buildList {
         var page = 1
@@ -115,20 +105,21 @@ abstract class MangaPortali : KeiSource() {
                 .addQueryParameter("pageSize", CHAPTER_PAGE_SIZE.toString())
                 .addQueryParameter("page", page.toString())
                 .build()
-            val response = client.get(url).parseAs<PagedResponse<ChapterDto>>()
+            val response = client.get(url, Fetch.XHR).parseAs<PagedResponse<ChapterDto>>()
             response.items
-                .filterNot { it.isEarlyAccessLocked }
+                .filterNot { it.isChapterLocked }
                 .mapTo(this) { it.toSChapter(slug) }
             page++
         } while (response.hasNextPage)
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val response = client.get("$baseUrl/api/chapters/${chapter.url}").parseAs<ChapterPagesResponse>()
+        val response = client.get("$baseUrl/api/chapters/${chapter.url}", Fetch.XHR).parseAs<ChapterPagesResponse>()
+        val siteUrl = baseUrl.toHttpUrl()
         return response.pages
             .sortedBy { it.index }
             .mapIndexed { index, page ->
-                Page(index, url = getChapterUrl(chapter), imageUrl = page.imageUrl)
+                Page(index, url = getChapterUrl(chapter), imageUrl = siteUrl.resolve(page.imageUrl)!!.toString())
             }
     }
 

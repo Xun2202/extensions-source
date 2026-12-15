@@ -4,14 +4,15 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
@@ -49,23 +50,23 @@ abstract class LineManga :
     // Requires either desktop UA or X-Requested-With.
     override fun Headers.Builder.configureHeaders() = set("X-Requested-With", "XMLHttpRequest")
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$apiUrl/$GENDER_RANKING".toHttpUrl().newBuilder()
             .addQueryParameter("gender", "0")
             .addQueryParameter("page", page.toString())
             .build()
 
-        return client.get(url).parseAs<EntryResponse>().result.toMangasPage()
+        return client.get(url, Fetch.XHR).parseAs<EntryResponse>().result.toMangasPage()
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val weekDay = LocalDate.now(JST).get(WeekFields.SUNDAY_START.dayOfWeek())
         val url = "$apiUrl/$DAILY_LIST".toHttpUrl().newBuilder()
             .addQueryParameter("week_day", weekDay.toString())
             .addQueryParameter("page", page.toString())
             .build()
 
-        return client.get(url).parseAs<Result>().toMangasPage()
+        return client.get(url, Fetch.XHR).parseAs<Result>().toMangasPage()
     }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -75,7 +76,7 @@ abstract class LineManga :
                 .addQueryParameter("page", page.toString())
                 .build()
 
-            return client.get(url).parseAs<EntryResponse>().result.toMangasPage()
+            return client.get(url, Fetch.XHR).parseAs<EntryResponse>().result.toMangasPage()
         }
 
         val filter = filters.firstInstance<CategoryFilter>()
@@ -90,7 +91,7 @@ abstract class LineManga :
             }
             .build()
 
-        val response = client.get(url)
+        val response = client.get(url, Fetch.XHR)
         return if (filter.type == GENDER_RANKING) {
             response.parseAs<EntryResponse>().result
         } else {
@@ -104,7 +105,7 @@ abstract class LineManga :
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/product/periodic?id=${manga.url}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -123,7 +124,7 @@ abstract class LineManga :
             }
             .build()
 
-        val result = client.get(url).parseAs<EntryDetails>().result
+        val result = client.get(url, Fetch.XHR).parseAs<EntryDetails>().result
         val hideLocked = preferences.getBoolean(HIDE_LOCKED_PREF_KEY, false)
         val chapterList = result.rows
             .filter { !hideLocked || !it.isLocked }
@@ -143,7 +144,7 @@ abstract class LineManga :
             .addQueryParameter("id", chapter.url)
             .build()
 
-        val options = client.get(url).parseViewer()
+        val options = client.get(url, Fetch.DOCUMENT).parseViewer()
         return if (options.isPortal) parsePortalPages(options.portalPages) else parseImgPages(options.imgs)
     }
 

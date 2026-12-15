@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "YuriGarden"
-    versionCode = 13
+    versionCode = 16
     contentWarning = ContentWarning.MIXED
-    libVersion = "1.6"
 
     source {
         lang = "vi"

@@ -1,17 +1,18 @@
 package eu.kanade.tachiyomi.extension.ja.comicnettai
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
 import keiyoushi.lib.publus.PublusContent
 import keiyoushi.lib.publus.PublusInterceptor
 import keiyoushi.lib.publus.fetchPages
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.string
@@ -33,21 +34,21 @@ abstract class ComicNettai : KeiSource() {
 
     override fun OkHttpClient.Builder.configureClient() = addInterceptor(PublusInterceptor())
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$baseUrl/series".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
             .build()
-        return client.get(url).toMangasPage()
+        return client.get(url, Fetch.DOCUMENT).toMangasPage()
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val url = "$baseUrl/search".toHttpUrl().newBuilder()
             .addQueryParameter("q", query)
             .addQueryParameter("page", page.toString())
             .build()
-        return client.get(url).toMangasPage()
+        return client.get(url, Fetch.DOCUMENT).toMangasPage()
     }
 
     private fun Response.toMangasPage(): MangasPage {
@@ -56,25 +57,25 @@ abstract class ComicNettai : KeiSource() {
             SManga.create().apply {
                 title = it.selectFirst(".full--comic__title")!!.text()
                 setUrlWithoutDomain(it.absUrl("href"))
-                thumbnail_url = it.selectFirst("img.full--comic__thum")?.absUrl("data-src")
+                thumbnailUrl = it.selectFirst("img.full--comic__thum")?.absUrl("data-src")
             }
         }
         val hasNextPage = document.selectFirst(".pagenation__item:not(.is-hidde) .pagenation__item__link--next") != null
         return MangasPage(mangas, hasNextPage)
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        var document = client.get(getMangaUrl(manga)).asJsoup()
+        var document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val details = SManga.create().apply {
             title = document.selectFirst(".detail--title")!!.text()
             author = document.select(".detail__author__item").joinToString { it.text() }
             description = document.selectFirst(".detail--discription")?.textOrNull()
-            thumbnail_url = document.selectFirst(".detail-catch__img")?.absUrl("src")
+            thumbnailUrl = document.selectFirst(".detail-catch__img")?.absUrl("src")
         }
 
         if (!fetchChapters) return SMangaUpdate(details, chapters)
@@ -85,14 +86,14 @@ abstract class ComicNettai : KeiSource() {
                     SChapter.create().apply {
                         url = it.selectFirst(".detail--product__thum")!!.absUrl("data-src").toHttpUrl().pathSegments[2]
                         name = it.selectFirst(".detail--product__item__title")!!.text()
-                        date_upload = dateFormat.tryParseDate(it.selectFirst(".detail--product__item__sdate")?.textOrNull())
+                        dateUpload = dateFormat.tryParseDate(it.selectFirst(".detail--product__item__sdate")?.textOrNull())
                         memo = buildJsonObject {
                             put("cid", it.absUrl("href").toHttpUrl().queryParameter("cid"))
                         }
                     }
                 }
                 val nextUrl = document.selectFirst(".pagenation__item:not(.is-hidde) .pagenation__item__link--next")?.absUrl("href") ?: break
-                document = client.get(nextUrl).asJsoup()
+                document = client.get(nextUrl, Fetch.DOCUMENT).asJsoup()
             }
         }
 
@@ -109,7 +110,7 @@ abstract class ComicNettai : KeiSource() {
             .addQueryParameter("cid", chapter.memo["cid"]!!.string)
             .build()
 
-        val contentUrl = client.get(url).parseAs<PublusContent>().url!!
+        val contentUrl = client.get(url, Fetch.XHR).parseAs<PublusContent>().url!!
         return client.fetchPages(contentUrl)
     }
 }

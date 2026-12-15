@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "XYZ Comics"
-    versionCode = 0
+    versionCode = 2
     contentWarning = ContentWarning.NSFW
-    libVersion = "1.6"
 
     source {
         name = "XYZ Comics"

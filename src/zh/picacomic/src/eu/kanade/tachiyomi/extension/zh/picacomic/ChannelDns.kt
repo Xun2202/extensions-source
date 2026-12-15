@@ -1,11 +1,14 @@
 package eu.kanade.tachiyomi.extension.zh.picacomic
 
 import android.content.SharedPreferences
-import eu.kanade.tachiyomi.network.GET
+import keiyoushi.network.DEFAULT_CACHE_CONTROL
+import keiyoushi.network.Fetch
+import keiyoushi.network.fetch
 import keiyoushi.utils.parseAs
 import okhttp3.Dns
 import okhttp3.Headers
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okio.IOException
 import java.net.InetAddress
 
@@ -17,7 +20,7 @@ class ChannelDns(
 
     private val defaultInitUrl = "http://68.183.234.72/init"
 
-    private var channel = listOf<String>()
+    private var channelHost: String? = null
 
     override fun lookup(hostname: String): List<InetAddress> {
         if (!hostname.endsWith(baseHost)) {
@@ -25,49 +28,46 @@ class ChannelDns(
         }
         val ch = preferences.getString(APP_CHANNEL, "2")!!
         return when (ch) {
-            "2" -> listOf(InetAddress.getByName(getChannelHost(0)))
-            "3" -> listOf(InetAddress.getByName(getChannelHost(1)))
+            "2" -> listOf(InetAddress.getByName(getChannelHost()))
             else -> Dns.SYSTEM.lookup(hostname)
         }
     }
 
-    private fun getChannelHost(index: Int): String {
-        if (channel.size > index) {
-            return channel[index]
-        }
+    private fun getChannelHost(): String {
+        channelHost?.let { return it }
 
         val chUrl =
             preferences.getString(APP_CHANNEL_URL, defaultInitUrl)?.takeIf { it.isNotBlank() }
                 ?: defaultInitUrl
 
-        val request = GET(
-            url = chUrl,
-            headers = Headers.headersOf(
-                "Accept-Encoding",
-                "gzip",
-                "User-Agent",
-                "okhttp/3.8.1",
-            ),
-        )
+        val request = Request.Builder()
+            .url(chUrl)
+            .headers(
+                Headers.headersOf(
+                    "Accept-Encoding",
+                    "gzip",
+                    "User-Agent",
+                    "okhttp/3.8.1",
+                ),
+            )
+            .cacheControl(DEFAULT_CACHE_CONTROL)
+            .fetch(Fetch.XHR)
+            .build()
 
         try {
-            val response = client.newCall(request).execute()
-            if (!response.isSuccessful) {
-                throw Exception("Unexpected ${request.url} code ${response.code}")
+            val ch = client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw Exception("Unexpected ${request.url} code ${response.code}")
+                }
+                response.parseAs<PicaChannel>()
             }
-
-            val responseBody = response.body.string()
-
-            val ch = responseBody.parseAs<PicaChannel>()
             if (ch.status != "ok") {
                 throw Exception("Unexpected ${request.url} status ${ch.status}")
             }
 
-            channel = ch.addresses
-            if (channel.size <= index) {
-                throw Exception("Unexpected ${request.url} unable to obtain the target channel address")
-            }
-            return channel[index]
+            return ch.addresses.firstOrNull()
+                ?.also { channelHost = it }
+                ?: throw Exception("Unexpected ${request.url} unable to obtain the target channel address")
         } catch (e: Exception) {
             throw IOException(e.message)
         }

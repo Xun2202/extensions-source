@@ -2,25 +2,27 @@ package eu.kanade.tachiyomi.extension.pt.toonbr
 
 import androidx.preference.EditTextPreference
 import androidx.preference.PreferenceScreen
-import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.addCookie
+import keiyoushi.network.fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonRequestBody
 import kotlinx.serialization.json.JsonElement
 import okhttp3.OkHttpClient
+import okhttp3.Request
 
 @Source
 abstract class ToonBr :
@@ -50,15 +52,15 @@ abstract class ToonBr :
     }
 
     // ===== Popular =====
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val mangaList = client.get("$apiUrl/api/manga/popular?limit=$PAGE_LIMIT").parseAs<List<MangaDto>>()
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val mangaList = client.get("$apiUrl/api/manga/popular?limit=$PAGE_LIMIT", Fetch.XHR).parseAs<List<MangaDto>>()
         val mangas = mangaList.map { it.toSManga(cdnUrl) }
         return MangasPage(mangas, false)
     }
 
     // ===== Latest =====
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val mangaList = client.get("$apiUrl/api/manga/latest?limit=$PAGE_LIMIT").parseAs<List<MangaDto>>()
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        val mangaList = client.get("$apiUrl/api/manga/latest?limit=$PAGE_LIMIT", Fetch.XHR).parseAs<List<MangaDto>>()
         val mangas = mangaList.map { it.toSManga(cdnUrl) }
         return MangasPage(mangas, false)
     }
@@ -74,24 +76,24 @@ abstract class ToonBr :
                 append("&categoryId=$categoryId")
             }
         }
-        val result = client.get(url).parseAs<MangaListResponse>()
+        val result = client.get(url, Fetch.XHR).parseAs<MangaListResponse>()
         val mangas = result.data.map { it.toSManga(cdnUrl) }
         return MangasPage(mangas, false)
     }
 
     // ===== Manga Details / Chapters =====
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val slug = manga.url.substringAfterLast("/")
-        val mangaDto = client.get("$apiUrl/api/manga/$slug").parseAs<MangaDto>()
+        val mangaDto = client.get("$apiUrl/api/manga/$slug", Fetch.XHR).parseAs<MangaDto>()
 
         val chapterList = mangaDto.chapters
             ?.map { it.toSChapter() }
-            ?.sortedByDescending { it.chapter_number }
+            ?.sortedByDescending { it.chapterNumber }
             ?: emptyList()
 
         return SMangaUpdate(mangaDto.toSManga(cdnUrl), chapterList)
@@ -100,7 +102,7 @@ abstract class ToonBr :
     // ===== Pages =====
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val chapterId = chapter.url.substringAfterLast("/")
-        val chapterDto = client.get("$apiUrl/api/chapter/$chapterId").parseAs<ChapterDto>()
+        val chapterDto = client.get("$apiUrl/api/chapter/$chapterId", Fetch.XHR).parseAs<ChapterDto>()
         return chapterDto.pages
             ?.mapIndexedNotNull { index, page ->
                 page.imageUrl?.let { Page(index, imageUrl = "$cdnUrl$it") }
@@ -121,7 +123,12 @@ abstract class ToonBr :
     // runs while the client is being built, so it has to use the base client synchronously
     private fun login(email: String, password: String): String {
         val requestBody = LoginRequest(email, password).toJsonRequestBody()
-        val request = POST("$apiUrl/api/auth/login", headers, requestBody)
+        val request = Request.Builder()
+            .url("$apiUrl/api/auth/login")
+            .headers(headers)
+            .post(requestBody)
+            .fetch(Fetch.XHR)
+            .build()
         val response = network.client.newCall(request).execute()
         if (!response.isSuccessful) {
             response.close()

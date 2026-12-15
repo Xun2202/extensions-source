@@ -6,15 +6,14 @@ plugins {
 
 keiyoushi {
     name = "Jmanga"
-    versionCode = 8
+    versionCode = 10
     contentWarning = ContentWarning.MIXED
-    libVersion = "1.6"
     theme = "mangareader"
 
     source {
         lang = "ja"
         baseUrl {
-            custom("https://jmanga.voto")
+            custom("https://jmanga.cloud")
         }
     }
 }

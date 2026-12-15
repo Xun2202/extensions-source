@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.en.hentaireadio
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
@@ -33,7 +34,7 @@ abstract class HentaiReadio : KeiSource() {
                 val anchor = element.selectFirst(".title-manga a")!!
                 title = anchor.text()
                 setUrlWithoutDomain(anchor.attr("href"))
-                thumbnail_url = element.selectFirst("img.card-img-top")?.absUrl("src")
+                thumbnailUrl = element.selectFirst("img.card-img-top")?.absUrl("src")
             }
         }
         val hasNextPage = document.selectFirst("ul.pagination li.page-item a.page-link:contains(»)") != null
@@ -42,15 +43,15 @@ abstract class HentaiReadio : KeiSource() {
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val document = client.get("$baseUrl/?act=search&f[status]=all&f[sortby]=top-manga&pageNum=$page").asJsoup()
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val document = client.get("$baseUrl/?act=search&f[status]=all&f[sortby]=top-manga&pageNum=$page", Fetch.DOCUMENT).asJsoup()
         return parseFilteredManga(document)
     }
 
     // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val document = client.get("$baseUrl/?act=search&f[status]=all&f[sortby]=lastest-chap&pageNum=$page").asJsoup()
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        val document = client.get("$baseUrl/?act=search&f[status]=all&f[sortby]=lastest-chap&pageNum=$page", Fetch.DOCUMENT).asJsoup()
         return parseFilteredManga(document)
     }
 
@@ -91,7 +92,7 @@ abstract class HentaiReadio : KeiSource() {
         if (!statusAdded) url.addQueryParameter("f[status]", "all")
         if (!sortAdded) url.addQueryParameter("f[sortby]", "lastest-chap")
 
-        val document = client.get(url.build()).asJsoup()
+        val document = client.get(url.build(), Fetch.DOCUMENT).asJsoup()
         return parseFilteredManga(document)
     }
 
@@ -102,9 +103,9 @@ abstract class HentaiReadio : KeiSource() {
         author = document.selectFirst(".author p.col-8")?.text()
             ?.takeUnless { it.contains("Updating", ignoreCase = true) }
         status = parseStatus(document.selectFirst(".status p.col-8")?.text())
-        genre = document.select(".kind p.col-8 a").joinToString(", ") { it.text() }
+        genres = document.select(".kind p.col-8 a").map { it.text() }
         description = document.selectFirst("#summary_shortened")?.text()
-        thumbnail_url = document.selectFirst(".col-image img")?.absUrl("src")
+        thumbnailUrl = document.selectFirst(".col-image img")?.absUrl("src")
         initialized = true
     }
 
@@ -121,15 +122,15 @@ abstract class HentaiReadio : KeiSource() {
             throw Exception("Unsupported URL")
         }
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         return parseMangaDetails(document).apply { setUrlWithoutDomain(url.toString()) }
     }
 
     private fun parseStatus(status: String?) = when (status?.trim()?.lowercase()) {
-        "complete", "completed" -> SManga.COMPLETED
-        "in process", "ongoing" -> SManga.ONGOING
-        "pause", "on hiatus" -> SManga.ON_HIATUS
-        else -> SManga.UNKNOWN
+        "complete", "completed" -> SManga.Status.COMPLETED
+        "in process", "ongoing" -> SManga.Status.ONGOING
+        "pause", "on hiatus" -> SManga.Status.ON_HIATUS
+        else -> SManga.Status.UNKNOWN
     }
 
     // ============================== Chapters ==============================
@@ -141,7 +142,7 @@ abstract class HentaiReadio : KeiSource() {
                 val link = element.selectFirst("a")!!
                 setUrlWithoutDomain(link.attr("href"))
                 name = link.text()
-                date_upload = runCatching {
+                dateUpload = runCatching {
                     element.selectFirst(".chapter-release-date i")?.text()?.trim()?.let {
                         LocalDate.parse(it, dateFormatter)
                             .atStartOfDay(ZoneOffset.UTC)
@@ -152,20 +153,20 @@ abstract class HentaiReadio : KeiSource() {
             }
         }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(baseUrl + manga.url).asJsoup()
+        val document = client.get(baseUrl + manga.url, Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(parseMangaDetails(document), parseChapterList(document))
     }
 
     // =============================== Pages ================================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(baseUrl + chapter.url).asJsoup()
+        val document = client.get(baseUrl + chapter.url, Fetch.DOCUMENT).asJsoup()
         return document.select(".page-chapter img").mapIndexed { index, img ->
             // Prefer data-src (lazy-loaded) over src which may be a placeholder
             val url = img.absUrl("data-src").ifEmpty { img.absUrl("src") }

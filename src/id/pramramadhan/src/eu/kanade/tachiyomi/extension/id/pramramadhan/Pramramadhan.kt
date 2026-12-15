@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.id.pramramadhan
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.tryParseDate
 import kotlinx.serialization.json.JsonElement
@@ -22,20 +23,19 @@ import java.util.Locale
 
 @Source
 abstract class Pramramadhan : KeiSource() {
-
     // ============================== Popular ===============================
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         if (page > 1) return MangasPage(emptyList(), false)
 
-        val document = client.get("$baseUrl/search.php?sort=popular&page=$page").asJsoup()
+        val document = client.get("$baseUrl/search.php?sort=popular&page=$page", Fetch.DOCUMENT).asJsoup()
         return mangaListParse(document)
     }
 
     // ============================== Latest ================================
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         if (page > 1) return MangasPage(emptyList(), false)
 
-        val document = client.get("$baseUrl/search.php?sort=newest&page=$page").asJsoup()
+        val document = client.get("$baseUrl/search.php?sort=newest&page=$page", Fetch.DOCUMENT).asJsoup()
         return mangaListParse(document)
     }
 
@@ -63,7 +63,7 @@ abstract class Pramramadhan : KeiSource() {
             }
         }.build()
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         return mangaListParse(document)
     }
 
@@ -73,20 +73,20 @@ abstract class Pramramadhan : KeiSource() {
             SManga.create().apply {
                 setUrlWithoutDomain(element.attr("abs:href"))
                 title = titleText
-                thumbnail_url = element.selectFirst("div.result-cover img")?.attr("abs:src")
+                thumbnailUrl = element.selectFirst("div.result-cover img")?.attr("abs:src")
             }
         }
         return MangasPage(mangas, false)
     }
 
     // =========================== Manga Details & Updates ==================
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(
             mangaDetailsParse(document).apply { url = manga.url },
             chapterListParse(document),
@@ -103,7 +103,7 @@ abstract class Pramramadhan : KeiSource() {
         if (slug.isEmpty()) return null
 
         val mangaUrl = "/series/$slug"
-        val document = client.get(getMangaUrl(SManga.create().apply { this.url = mangaUrl })).asJsoup()
+        val document = client.get(getMangaUrl(SManga.create().apply { this.url = mangaUrl }), Fetch.DOCUMENT).asJsoup()
         if (document.selectFirst("h1.series-title") == null) return null
 
         return mangaDetailsParse(document).apply {
@@ -117,18 +117,18 @@ abstract class Pramramadhan : KeiSource() {
         title = titleText
         author = document.selectFirst(".tag-row:has(.tag-label:contains(Author)) .tag-pill")?.text()
         artist = document.selectFirst(".tag-row:has(.tag-label:contains(Artist)) .tag-pill")?.text()
-        genre = document.select(".tag-row:has(.tag-label:contains(Genre)) .tag-list a.tag-pill")
-            .joinToString { it.text() }
+        genres = document.select(".tag-row:has(.tag-label:contains(Genre)) .tag-list a.tag-pill")
+            .map { it.text() }
         status = parseStatus(document.selectFirst(".tag-row:has(.tag-label:contains(Status)) .tag-pill")?.text())
         description = document.selectFirst("p.series-desc")?.text()
-        thumbnail_url = document.selectFirst("div.series-cover img")?.attr("abs:src")
+        thumbnailUrl = document.selectFirst("div.series-cover img")?.attr("abs:src")
         initialized = true
     }
 
-    private fun parseStatus(status: String?): Int = when (status?.lowercase()) {
-        "ongoing" -> SManga.ONGOING
-        "completed" -> SManga.COMPLETED
-        else -> SManga.UNKNOWN
+    private fun parseStatus(status: String?): SManga.Status = when (status?.lowercase()) {
+        "ongoing" -> SManga.Status.ONGOING
+        "completed" -> SManga.Status.COMPLETED
+        else -> SManga.Status.UNKNOWN
     }
 
     // ============================== Chapters ==============================
@@ -145,7 +145,7 @@ abstract class Pramramadhan : KeiSource() {
                     append(subTitle)
                 }
             }
-            date_upload = parseChapterDate(element.selectFirst("div.chapter-time")?.text())
+            dateUpload = parseChapterDate(element.selectFirst("div.chapter-time")?.text())
         }
     }
 
@@ -172,7 +172,7 @@ abstract class Pramramadhan : KeiSource() {
 
     // =============================== Pages ================================
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         return document.select("div.reader-container img.page").mapIndexed { index, element ->
             Page(index, imageUrl = element.attr("abs:src"))
         }

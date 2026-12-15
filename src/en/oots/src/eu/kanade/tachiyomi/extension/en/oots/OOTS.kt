@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.en.oots
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.getPreferencesLazy
 
@@ -16,29 +17,28 @@ import keiyoushi.utils.getPreferencesLazy
 abstract class OOTS : KeiSource() {
 
     override val supportsLatest = false
-
     private val preferences by getPreferencesLazy()
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val manga = SManga.create().apply {
             title = "The Order Of The Stick"
             artist = "Rich Burlew"
             author = "Rich Burlew"
-            status = SManga.ONGOING
+            status = SManga.Status.ONGOING
             url = "/comics/oots.html"
             description = "Having fun with games."
-            thumbnail_url = "https://i.giantitp.com/redesign/Icon_Comics_OOTS.gif"
+            thumbnailUrl = "https://i.giantitp.com/redesign/Icon_Comics_OOTS.gif"
             initialized = true
         }
 
         return MangasPage(listOf(manga), false)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage = MangasPage(emptyList(), false)
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -46,7 +46,7 @@ abstract class OOTS : KeiSource() {
     ): SMangaUpdate {
         if (!fetchChapters) return SMangaUpdate(manga, chapters)
 
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val elements = document.select("p.ComicList a")
 
         val currentTimeMillis = System.currentTimeMillis()
@@ -60,15 +60,15 @@ abstract class OOTS : KeiSource() {
 
                 val numberMatch = NUMBER_REGEX.find(url)
                 val numberStr = numberMatch?.groupValues?.get(1) ?: ""
-                chapter_number = numberStr.toFloatOrNull() ?: -1f
+                chapterNumber = numberStr.toFloatOrNull() ?: -1f
 
                 if (numberStr.isNotEmpty()) {
                     if (!prefs.contains(numberStr)) {
                         editor.putLong(numberStr, currentTimeMillis)
                     }
-                    date_upload = prefs.getLong(numberStr, currentTimeMillis)
+                    dateUpload = prefs.getLong(numberStr, currentTimeMillis)
                 } else {
-                    date_upload = currentTimeMillis
+                    dateUpload = currentTimeMillis
                 }
             }
         }.distinctBy { it.url }
@@ -79,7 +79,7 @@ abstract class OOTS : KeiSource() {
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val imageUrl = document.select("td[align='center'] > img").attr("abs:src")
         return listOf(Page(0, imageUrl = imageUrl))
     }

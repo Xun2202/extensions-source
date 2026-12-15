@@ -2,14 +2,15 @@ package eu.kanade.tachiyomi.extension.en.mangade
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import kotlinx.serialization.json.JsonElement
@@ -24,8 +25,8 @@ abstract class MangaDE : KeiSource() {
     private val apiUrl get() = "https://api.${baseUrl.toHttpUrl().host}/api"
     private val dateFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT)
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter(SortFilter.POPULAR)))
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter(SortFilter.LATEST)))
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter(SortFilter.POPULAR)))
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter(SortFilter.LATEST)))
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val url = "$apiUrl/comics".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
@@ -54,7 +55,7 @@ abstract class MangaDE : KeiSource() {
             ?.filter { it.state }
             ?.forEach { url.addQueryParameter("genres[]", it.id) }
 
-        val response = client.get(url.build())
+        val response = client.get(url.build(), Fetch.XHR)
         return response.parseAs<PayloadDto<MangaListPageDto>>().data.toMangasPage()
     }
 
@@ -84,29 +85,29 @@ abstract class MangaDE : KeiSource() {
             ?.removePrefix("pid")
             ?.takeIf { it.isNotEmpty() } ?: return null
 
-        val data = client.get("$apiUrl/comics/$mangaId/view").parseAs<PayloadDto<MangaDto>>().data
+        val data = client.get("$apiUrl/comics/$mangaId/view", Fetch.XHR).parseAs<PayloadDto<MangaDto>>().data
         return data.toSManga().apply { initialized = true }
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val id = super.getMangaUrl(manga).toHttpUrl().queryParameter("mid")!!
-        val data = client.get("$apiUrl/comics/$id/view").parseAs<PayloadDto<MangaDto>>().data
+        val data = client.get("$apiUrl/comics/$id/view", Fetch.XHR).parseAs<PayloadDto<MangaDto>>().data
         return SMangaUpdate(data.toSManga(), data.toSChapterList(dateFormat))
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val id = super.getChapterUrl(chapter).toHttpUrl().queryParameter("cid")!!
-        return client.get("$apiUrl/chapters/$id/view").parseAs<PayloadDto<ChapterDto>>().data.toPageList()
+        return client.get("$apiUrl/chapters/$id/view", Fetch.XHR).parseAs<PayloadDto<ChapterDto>>().data.toPageList()
     }
 
     override val supportsFilterFetching = true
 
-    override suspend fun fetchFilterData(): JsonElement = client.get("$apiUrl/genres?size=500").parseAs()
+    override suspend fun fetchFilterData(): JsonElement = client.get("$apiUrl/genres?size=500", Fetch.XHR).parseAs()
 
     override fun getFilterList(data: JsonElement?): FilterList = FilterList(
         buildList {

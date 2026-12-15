@@ -3,15 +3,16 @@ package eu.kanade.tachiyomi.extension.es.ragnascans
 import android.util.Base64
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.attrOrNull
 import keiyoushi.utils.firstInstanceOrNull
@@ -31,7 +32,6 @@ import java.util.Locale
 
 @Source
 abstract class RagnaScans : KeiSource() {
-
     // Limit to 1 request per second to prevent HTTP 429 on parallel manga update fetches
     override fun OkHttpClient.Builder.configureClient() = rateLimit(1) {
         it.host == baseUrl.toHttpUrl().host &&
@@ -44,14 +44,14 @@ abstract class RagnaScans : KeiSource() {
     private val dateFormat = DateTimeFormatter.ofPattern("dd MMMM, yyyy", Locale.forLanguageTag("es")).withZone(ZoneId.of("UTC"))
 
     // ============================== Popular ==============================
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val document = client.get("$baseUrl/directorio.php?page=$page&orden=vistas&q=").asJsoup()
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val document = client.get("$baseUrl/directorio.php?page=$page&orden=vistas&q=", Fetch.DOCUMENT).asJsoup()
         return parseMangaList(document)
     }
 
     // ============================== Latest ===============================
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val document = client.get("$baseUrl/directorio.php?page=$page&orden=actualizado&q=").asJsoup()
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        val document = client.get("$baseUrl/directorio.php?page=$page&orden=actualizado&q=", Fetch.DOCUMENT).asJsoup()
         return parseMangaList(document)
     }
 
@@ -60,7 +60,7 @@ abstract class RagnaScans : KeiSource() {
             SManga.create().apply {
                 setUrlWithoutDomain(element.absUrl("href"))
                 title = element.selectFirst(".mod-card-title")!!.text()
-                thumbnail_url = element.selectFirst(".mod-card-cover")?.absUrl("src")
+                thumbnailUrl = element.selectFirst(".mod-card-cover")?.absUrl("src")
             }
         }
         val hasNextPage = document.selectFirst(".mod-pg-btn:contains(Sig)") != null
@@ -90,7 +90,7 @@ abstract class RagnaScans : KeiSource() {
             }
         }.build()
 
-        return parseMangaList(client.get(url).asJsoup())
+        return parseMangaList(client.get(url, Fetch.DOCUMENT).asJsoup())
     }
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
@@ -99,7 +99,7 @@ abstract class RagnaScans : KeiSource() {
         if (url.encodedPath == "/manga.php" && url.queryParameter("id") == null) return null
         if (url.encodedPathSegments.firstOrNull() == "manga" && url.encodedPathSegments.getOrNull(1) == null) return null
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         val mangaId = document
             .selectFirst("[data-manga-id]")
             ?.attrOrNull("data-manga-id")
@@ -112,13 +112,13 @@ abstract class RagnaScans : KeiSource() {
     }
 
     // ============================== Details ==============================
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(parseMangaDetails(document), parseChapterList(document))
     }
 
@@ -129,28 +129,27 @@ abstract class RagnaScans : KeiSource() {
 
     private fun parseMangaDetails(document: Document): SManga = SManga.create().apply {
         title = document.selectFirst("h1")!!.text()
-        thumbnail_url = document.selectFirst(".cover-wrapper img")?.absUrl("src")
+        thumbnailUrl = document.selectFirst(".cover-wrapper img")?.absUrl("src")
 
-        val infoWrap = document.select(".flex.flex-wrap.items-center.gap-x-3")
-        author = infoWrap.selectFirst("span:contains(Autor:)")?.text()?.substringAfter("Autor:")?.trim()
-        artist = infoWrap.selectFirst("span:contains(Ilustrador:)")?.text()?.substringAfter("Ilustrador:")?.trim()
+        author = document.selectFirst(".flex.flex-wrap.items-center.gap-x-3 span:contains(Autor:)")?.text()?.substringAfter("Autor:")?.trim()
+        artist = document.selectFirst(".flex.flex-wrap.items-center.gap-x-3 span:contains(Ilustrador:)")?.text()?.substringAfter("Ilustrador:")?.trim()
 
         description = document.selectFirst("#sinopsisWrapper p")?.text()
 
         val metaRows = document.select(".meta-table .meta-row")
 
-        genre = metaRows.find { it.selectFirst(".meta-label")?.text()?.lowercase()?.contains("género") == true }
-            ?.select(".meta-value a")?.joinToString { it.text() }
+        genres = metaRows.find { it.selectFirst(".meta-label")?.text()?.lowercase()?.contains("género") == true }
+            ?.select(".meta-value a")?.map { it.text() }.orEmpty()
 
         val statusText = metaRows.find { it.selectFirst(".meta-label")?.text()?.lowercase()?.contains("estado") == true }
             ?.selectFirst(".meta-value")?.text()?.lowercase()
 
         status = when (statusText) {
-            "emision", "en emisión", "en emision" -> SManga.ONGOING
-            "finalizado" -> SManga.COMPLETED
-            "hiatus", "pausado" -> SManga.ON_HIATUS
-            "cancelado" -> SManga.CANCELLED
-            else -> SManga.UNKNOWN
+            "emision", "en emisión", "en emision" -> SManga.Status.ONGOING
+            "finalizado" -> SManga.Status.COMPLETED
+            "hiatus", "pausado" -> SManga.Status.ON_HIATUS
+            "cancelado" -> SManga.Status.CANCELLED
+            else -> SManga.Status.UNKNOWN
         }
 
         // Memo slug to skip 301
@@ -173,14 +172,14 @@ abstract class RagnaScans : KeiSource() {
             SChapter.create().apply {
                 setUrlWithoutDomain(element.absUrl("href"))
                 name = element.selectFirst(".chapter-item-title h4")!!.text().removeSuffix(".00")
-                date_upload = dateFormat.tryParseDate(element.selectFirst(".chapter-item-date")?.text())
+                dateUpload = dateFormat.tryParseDate(element.selectFirst(".chapter-item-date")?.text())
             }
         }
     }
 
     // =============================== Pages ===============================
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         return document.select("#pagesContainer .page-container img").mapIndexedNotNull { index, img ->
             val dataVerify = img.attr("data-verify")
 

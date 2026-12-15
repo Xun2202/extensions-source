@@ -2,14 +2,15 @@ package eu.kanade.tachiyomi.extension.ja.hachiraw
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.tryParseDate
@@ -23,13 +24,13 @@ import java.util.Locale
 @Source
 abstract class Hachiraw : KeiSource() {
 
-    override suspend fun getPopularManga(page: Int) = getSearchMangaList(
+    override suspend fun getPopularMangaList(page: Int) = getSearchMangaList(
         page,
         "",
         FilterList(SortFilter(2)),
     )
 
-    override suspend fun getLatestUpdates(page: Int) = getSearchMangaList(
+    override suspend fun getLatestMangaList(page: Int) = getSearchMangaList(
         page,
         "",
         FilterList(SortFilter(0)),
@@ -40,7 +41,7 @@ abstract class Hachiraw : KeiSource() {
         val slug = url.pathSegments.getOrNull(1) ?: return null
 
         val mangaUrl = "/manga/$slug"
-        return mangaDetailsParse(client.get(baseUrl + mangaUrl).asJsoup()).apply {
+        return mangaDetailsParse(client.get(baseUrl + mangaUrl, Fetch.DOCUMENT).asJsoup()).apply {
             this.url = mangaUrl
         }
     }
@@ -68,33 +69,33 @@ abstract class Hachiraw : KeiSource() {
             }
         }.build()
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("div.ng-scope > div.top-15").map { element ->
             SManga.create().apply {
                 element.selectFirst("a.ng-binding.SeriesName")!!.let {
                     setUrlWithoutDomain(it.attr("href"))
                     title = it.text()
                 }
-                thumbnail_url = element.selectFirst("img.img-fluid")?.absUrl("src")?.fixCoverUrl()
+                thumbnailUrl = element.selectFirst("img.img-fluid")?.absUrl("src")?.fixCoverUrl()
             }
         }
         val hasNextPage = document.selectFirst("ul.pagination li:contains(→)") != null
         return MangasPage(mangas, hasNextPage)
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         val chapterList = document.select("a.ChapterLink").map { element ->
             SChapter.create().apply {
                 setUrlWithoutDomain(element.attr("href"))
                 name = element.selectFirst("span")!!.text()
-                date_upload = dateFormat.tryParseDate(
+                dateUpload = dateFormat.tryParseDate(
                     element.selectFirst("span.float-right")?.text(),
                 )
             }
@@ -108,8 +109,8 @@ abstract class Hachiraw : KeiSource() {
 
         title = row.selectFirst("h1")!!.text()
         author = row.selectFirst("li.list-group-item:contains(著者)")?.ownText()
-        genre = row.select("li.list-group-item:contains(ジャンル) a").joinToString { it.text() }
-        thumbnail_url = row.selectFirst("img.img-fluid")?.absUrl("src")?.fixCoverUrl()
+        genres = row.select("li.list-group-item:contains(ジャンル) a").map { it.text() }
+        thumbnailUrl = row.selectFirst("img.img-fluid")?.absUrl("src")?.fixCoverUrl()
         description = buildString {
             row.select("li.list-group-item:has(span.mlabel)").forEach {
                 val key = it.selectFirst("span")!!.text().removeSuffix(":")
@@ -133,7 +134,7 @@ abstract class Hachiraw : KeiSource() {
         }.trim()
     }
 
-    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter)).asJsoup().select("#TopPage img").mapIndexed { i, img ->
+    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup().select("#TopPage img").mapIndexed { i, img ->
         Page(i, imageUrl = img.absUrl("src"))
     }
 

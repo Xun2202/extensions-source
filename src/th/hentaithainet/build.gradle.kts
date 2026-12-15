@@ -6,12 +6,16 @@ plugins {
 
 keiyoushi {
     name = "HentaiThai.net"
-    versionCode = 0
+    versionCode = 1
     contentWarning = ContentWarning.NSFW
-    libVersion = "1.6"
+    theme = "hentaithai"
 
     source {
         lang = "th"
         baseUrl = "https://hentaithai.net"
+    }
+
+    deeplink {
+        path("/forum/index.php")
     }
 }

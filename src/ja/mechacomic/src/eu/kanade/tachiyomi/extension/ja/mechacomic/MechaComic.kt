@@ -5,15 +5,16 @@ import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.addCookie
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.getPreferencesLazy
@@ -53,17 +54,17 @@ abstract class MechaComic :
         addInterceptor(ImageInterceptor())
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$apiUrl/sales_rankings/current".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
             .build()
 
-        val result = client.get(url).parseAs<RankingResponse>()
+        val result = client.get(url, Fetch.XHR).parseAs<RankingResponse>()
         val mangas = result.rankingBooks.map { it.toSManga(cdnUrl) }
         return MangasPage(mangas, result.pagination.hasNextPage())
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = "$recommendApiUrl/recent".toHttpUrl().newBuilder()
             .addQueryParameter("gender", "all")
             .addQueryParameter("is_adult", "true")
@@ -74,7 +75,7 @@ abstract class MechaComic :
             .addQueryParameter("page", page.toString())
             .build()
 
-        val result = client.get(url).parseAs<RecentResponse>()
+        val result = client.get(url, Fetch.XHR).parseAs<RecentResponse>()
         val mangas = result.books.map { it.toSManga(cdnUrl) }
         return MangasPage(mangas, result.hasNextPage)
     }
@@ -94,13 +95,13 @@ abstract class MechaComic :
             }
             .build()
 
-        val document = client.get(url, desktopHeaders).asJsoup()
+        val document = client.get(url, desktopHeaders, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("li.p-bookList_item").map {
             val link = it.selectFirst("dt.p-book_title a")!!
             SManga.create().apply {
                 this.url = link.absUrl("href").toHttpUrl().pathSegments.last()
                 title = link.text()
-                thumbnail_url = it.selectFirst("div.p-book_jacket img[class^=jacket_image]")?.absUrl("src")
+                thumbnailUrl = it.selectFirst("div.p-book_jacket img[class^=jacket_image]")?.absUrl("src")
             }
         }
         val hasNextPage = document.selectFirst("a.next_page") != null
@@ -109,20 +110,20 @@ abstract class MechaComic :
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/books/${manga.url}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga), desktopHeaders).asJsoup()
+        val document = client.get(getMangaUrl(manga), desktopHeaders, Fetch.DOCUMENT).asJsoup()
         val details = SManga.create().apply {
             title = document.selectFirst(".p-bookInfo_title h1")!!.text()
             author = document.select("#js-anchor-defList dt:contains(作家) + dd .p-sepList_item").joinToString { it.text() }
-            genre = document.select("#js-anchor-defList dt:contains(ジャンル) + dd a, #js-anchor-defList dt:contains(タグ) + dd a").joinToString { it.text() }
+            genres = document.select("#js-anchor-defList dt:contains(ジャンル) + dd a, #js-anchor-defList dt:contains(タグ) + dd a").map { it.text() }
             description = document.selectFirst(".p-bookInfo_summary p")?.textOrNull()
-            status = if (document.selectFirst(".p-bookInfo .c-tag-completed") != null) SManga.COMPLETED else SManga.ONGOING
-            thumbnail_url = document.selectFirst(".p-bookInfo_jacket img")?.absUrl("src")
+            status = if (document.selectFirst(".p-bookInfo .c-tag-completed") != null) SManga.Status.COMPLETED else SManga.Status.ONGOING
+            thumbnailUrl = document.selectFirst(".p-bookInfo_jacket img")?.absUrl("src")
         }
 
         val hideLocked = preferences.getBoolean(HIDE_LOCKED_PREF_KEY, false)
@@ -159,7 +160,7 @@ abstract class MechaComic :
         val pageUrl = url.toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
             .build()
-        return client.get(pageUrl, desktopHeaders).asJsoup()
+        return client.get(pageUrl, desktopHeaders, Fetch.DOCUMENT).asJsoup()
     }
 
     private fun Document.parseChapters(hideLocked: Boolean): List<SChapter> = select("ol.p-chapterList li.p-chapterList_item:has(dl.p-chapterList_txtArea)").mapNotNull {
@@ -172,7 +173,7 @@ abstract class MechaComic :
             val lock = if (isReadable) "" else "🔒 "
             url = it.selectFirst("input[name=\"chapter_ids[]\"]")!!.attr("value")
             name = lock + it.selectFirst("dd.p-chapterList_name")!!.text()
-            chapter_number = number?.removeSuffix("話")?.toFloatOrNull() ?: -1f
+            chapterNumber = number?.removeSuffix("話")?.toFloatOrNull() ?: -1f
             if (downloadPath != null) {
                 memo = buildJsonObject {
                     put("download", downloadPath)
@@ -214,7 +215,7 @@ abstract class MechaComic :
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> = coroutineScope {
-        val viewerUrl = noRedirectClient.get(getChapterUrl(chapter), ensureSuccess = false)
+        val viewerUrl = noRedirectClient.get(getChapterUrl(chapter), Fetch.DOCUMENT, ensureSuccess = false)
             .use { it.header("Location") }
             ?.toHttpUrlOrNull()
         val contentsUrl = viewerUrl?.let {
@@ -229,8 +230,8 @@ abstract class MechaComic :
             .addQueryParameter("ver", viewerUrl.queryParameter("ver"))
             .build()
 
-        val contentData = async { client.get(contentsRequestUrl).parseAs<ContentData>() }
-        val cryptoKey = async { client.get(baseUrl + manifestPath).parseAs<CryptoKey>().cryptokey }
+        val contentData = async { client.get(contentsRequestUrl, Fetch.XHR).parseAs<ContentData>() }
+        val cryptoKey = async { client.get(baseUrl + manifestPath, Fetch.XHR).parseAs<CryptoKey>().cryptokey }
 
         contentData.await().imagePaths().mapIndexed { i, path ->
             Page(i, imageUrl = "$directory$path#key=${cryptoKey.await()}")

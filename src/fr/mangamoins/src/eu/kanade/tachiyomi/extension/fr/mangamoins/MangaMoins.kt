@@ -1,23 +1,25 @@
 package eu.kanade.tachiyomi.extension.fr.mangamoins
 
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.DEFAULT_CACHE_CONTROL
+import keiyoushi.network.Fetch
+import keiyoushi.network.fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.parseAs
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.util.Locale
 
 @Source
 abstract class MangaMoins : KeiSource() {
-
     private val apiUrl get() = "$baseUrl/api/v1"
 
     override fun OkHttpClient.Builder.configureClient() = addInterceptor { chain ->
@@ -26,7 +28,12 @@ abstract class MangaMoins : KeiSource() {
 
         if (response.code == 403 && request.url.toString().contains("/api/v1/")) {
             response.close()
-            val homeRequest = GET(baseUrl, headers)
+            val homeRequest = Request.Builder()
+                .url(baseUrl)
+                .headers(headers)
+                .cacheControl(DEFAULT_CACHE_CONTROL)
+                .fetch(Fetch.DOCUMENT)
+                .build()
             network.client.newCall(homeRequest).execute().close()
             return@addInterceptor chain.proceed(request)
         }
@@ -35,20 +42,20 @@ abstract class MangaMoins : KeiSource() {
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val result = client.get("$apiUrl/trend").parseAs<TrendResponse>()
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val result = client.get("$apiUrl/trend", Fetch.XHR).parseAs<TrendResponse>()
         val mangas = result.data.map { it.toSManga() }
         return MangasPage(mangas, false) // Trend API has no pagination
     }
 
     // ============================== Latest ================================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = "$apiUrl/mangas".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
             .addQueryParameter("limit", MANGA_PAGE_LIMIT.toString())
             .build()
-        return client.get(url).parseAs<MangaListResponse>().toMangasPage()
+        return client.get(url, Fetch.XHR).parseAs<MangaListResponse>().toMangasPage()
     }
 
     private fun MangaListResponse.toMangasPage(): MangasPage {
@@ -69,12 +76,12 @@ abstract class MangaMoins : KeiSource() {
                 }
             }
             .build()
-        return client.get(url).parseAs<MangaListResponse>().toMangasPage()
+        return client.get(url, Fetch.XHR).parseAs<MangaListResponse>().toMangasPage()
     }
 
     // ============================== Details ===============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -83,7 +90,7 @@ abstract class MangaMoins : KeiSource() {
         val detailsUrl = "$apiUrl/manga".toHttpUrl().newBuilder()
             .addQueryParameter("manga", manga.url.toMangaSlug())
             .build()
-        val result = client.get(detailsUrl).parseAs<MangaDetailsResponse>()
+        val result = client.get(detailsUrl, Fetch.XHR).parseAs<MangaDetailsResponse>()
 
         val info = result.info
         val updatedManga = manga.apply {
@@ -92,11 +99,11 @@ abstract class MangaMoins : KeiSource() {
             artist = info.author.unescapeHtml()
             description = info.description.unescapeHtml().ifBlank { null }
             status = when {
-                info.status.lowercase(Locale.FRENCH).contains("en cours") -> SManga.ONGOING
-                info.status.lowercase(Locale.FRENCH).contains("termin") -> SManga.COMPLETED
-                else -> SManga.UNKNOWN
+                info.status.lowercase(Locale.FRENCH).contains("en cours") -> SManga.Status.ONGOING
+                info.status.lowercase(Locale.FRENCH).contains("termin") -> SManga.Status.COMPLETED
+                else -> SManga.Status.UNKNOWN
             }
-            thumbnail_url = info.cover
+            thumbnailUrl = info.cover
         }
 
         val chapterList = result.chapters.map { ch ->
@@ -111,7 +118,7 @@ abstract class MangaMoins : KeiSource() {
                     }
                 }
                 url = ch.slug
-                date_upload = ch.time * 1000L
+                dateUpload = ch.time * 1000L
             }
         }
 
@@ -140,7 +147,7 @@ abstract class MangaMoins : KeiSource() {
 
         try {
             val scriptUrl = "$baseUrl/includes/components/js/reader.js"
-            client.get(scriptUrl).use { response ->
+            client.get(scriptUrl, Fetch.SCRIPT).use { response ->
                 val script = response.body.string()
 
                 val pathSegment = pagesBaseUrl.removeSuffix("/").substringAfterLast("/")
@@ -179,7 +186,7 @@ abstract class MangaMoins : KeiSource() {
         val url = "$apiUrl/scan".toHttpUrl().newBuilder()
             .addQueryParameter("slug", chapterSlug)
             .build()
-        val data = client.get(url).parseAs<ScanResponse>()
+        val data = client.get(url, Fetch.XHR).parseAs<ScanResponse>()
         val salts = getSalts(data.pagesBaseUrl)
 
         val baseUrl = salts.fold(data.pagesBaseUrl.removeSuffix("/").removeSuffix("_b")) { url, salt ->

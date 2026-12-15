@@ -2,14 +2,15 @@ package eu.kanade.tachiyomi.extension.zh.mh160
 
 import android.util.Base64
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import kotlinx.serialization.json.JsonElement
@@ -29,12 +30,12 @@ abstract class Mh160 : KeiSource() {
 
     private val mobileUrl: String get() = baseUrl.replace("www.", "m.")
 
-    override suspend fun getPopularManga(page: Int): MangasPage = parseMobileList("$mobileUrl/kanmanhua/zaixian_hit.html")
+    override suspend fun getPopularMangaList(page: Int): MangasPage = parseMobileList("$mobileUrl/kanmanhua/zaixian_hit.html")
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = parseMobileList("$mobileUrl/kanmanhua/zaixian_recent.html")
+    override suspend fun getLatestMangaList(page: Int): MangasPage = parseMobileList("$mobileUrl/kanmanhua/zaixian_recent.html")
 
     private suspend fun parseMobileList(url: String): MangasPage {
-        val mangas = client.get(url).asJsoup().select(".itemBox").mapNotNull(::mangaFromItemBox)
+        val mangas = client.get(url, Fetch.DOCUMENT).asJsoup().select(".itemBox").mapNotNull(::mangaFromItemBox)
         return MangasPage(mangas, hasNextPage = false)
     }
 
@@ -43,7 +44,7 @@ abstract class Mh160 : KeiSource() {
         return SManga.create().apply {
             setUrlWithoutDomain(link.absUrl("href"))
             title = link.text()
-            thumbnail_url = element.selectFirst(".itemImg img")?.absUrl("src")
+            thumbnailUrl = element.selectFirst(".itemImg img")?.absUrl("src")
         }
     }
 
@@ -60,7 +61,7 @@ abstract class Mh160 : KeiSource() {
             val path = slug ?: "zaixian_hit.html"
             "$mobileUrl/kanmanhua/$path".toHttpUrl()
         }
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         return if (query.isNotBlank()) parseMangaList(document) else parseCategoryPage(document)
     }
 
@@ -75,7 +76,7 @@ abstract class Mh160 : KeiSource() {
         return SManga.create().apply {
             setUrlWithoutDomain(link.absUrl("href"))
             title = link.text()
-            thumbnail_url = element.selectFirst(".mh-nlook-w img")?.absUrl("src")
+            thumbnailUrl = element.selectFirst(".mh-nlook-w img")?.absUrl("src")
         }
     }
 
@@ -87,7 +88,7 @@ abstract class Mh160 : KeiSource() {
                 setUrlWithoutDomain(link.absUrl("href"))
                 title = element.selectFirst("a.txtA")?.text()
                     ?: link.attr("href").trim('/').substringAfterLast('/')
-                thumbnail_url = link.selectFirst("img")?.absUrl("src")
+                thumbnailUrl = link.selectFirst("img")?.absUrl("src")
             }
         }
         return MangasPage(mangas, hasNextPage = false)
@@ -97,17 +98,17 @@ abstract class Mh160 : KeiSource() {
         if (url.host != baseUrl.toHttpUrl().host) return null
         val match = MANGA_URL_REGEX.find(url.encodedPath) ?: return null
         val mangaUrl = "/kanmanhua/${match.groupValues[1]}/"
-        val document = client.get(baseUrl + mangaUrl).asJsoup()
+        val document = client.get(baseUrl + mangaUrl, Fetch.DOCUMENT).asJsoup()
         return parseDetails(document).apply { this.url = mangaUrl }
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(baseUrl + manga.url).asJsoup()
+        val document = client.get(baseUrl + manga.url, Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(
             manga = parseDetails(document),
             chapters = parseChapters(document),
@@ -118,7 +119,7 @@ abstract class Mh160 : KeiSource() {
         title = document.selectFirst(".mh-date-info-name h4 a")?.text()
             ?: document.selectFirst(".txtItme.h1")?.text()
             ?: document.title().substringBefore("漫画,")
-        thumbnail_url = document.selectFirst(".mh-date-bgpic img")?.absUrl("src")
+        thumbnailUrl = document.selectFirst(".mh-date-bgpic img")?.absUrl("src")
             ?: document.selectFirst("#Cover img")?.absUrl("src")
         author = document.selectFirst(".works-info-tc .one em")?.text()
             ?: document.selectFirst(".sub_r .txtItme:contains(作者)")?.text()?.substringAfter("作者：")?.trim()
@@ -126,9 +127,9 @@ abstract class Mh160 : KeiSource() {
         description = document.selectFirst("#workint")?.text()
             ?: document.selectFirst(".detailContent p")?.text()
         status = when (document.selectFirst("p.works-info-tc span:contains(状态) em")?.text()) {
-            "连载中" -> SManga.ONGOING
-            "已完结", "完结" -> SManga.COMPLETED
-            else -> SManga.UNKNOWN
+            "连载中" -> SManga.Status.ONGOING
+            "已完结", "完结" -> SManga.Status.COMPLETED
+            else -> SManga.Status.UNKNOWN
         }
     }
 
@@ -140,7 +141,7 @@ abstract class Mh160 : KeiSource() {
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val html = client.get(baseUrl + chapter.url).use { it.body.string() }
+        val html = client.get(baseUrl + chapter.url, Fetch.DOCUMENT).use { it.body.string() }
         val encoded = MURL_REGEX.find(html)?.groupValues?.get(1)
             ?: throw Exception("找不到图片列表，页面结构可能已更改")
         val decoded = String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)

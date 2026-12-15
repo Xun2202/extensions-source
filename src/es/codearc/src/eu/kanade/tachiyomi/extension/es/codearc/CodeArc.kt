@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.es.codearc
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.extractNextJs
 import keiyoushi.utils.firstInstanceOrNull
@@ -23,19 +24,18 @@ import kotlin.time.Duration.Companion.seconds
 
 @Source
 abstract class CodeArc : KeiSource() {
-
     override fun OkHttpClient.Builder.configureClient() = connectTimeout(15.seconds)
         .readTimeout(30.seconds)
         .addInterceptor(ReaderPageRefresh(::client, ::headers, ::baseUrl))
 
     private val rscHeaders get() = headers.newBuilder().add("RSC", "1").build()
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$baseUrl/ranking".toHttpUrl().newBuilder()
             .addQueryParameter("mode", "popular")
             .addQueryParameter("page", page.toString())
             .build()
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         return popularMangaParse(document, page)
     }
 
@@ -45,11 +45,11 @@ abstract class CodeArc : KeiSource() {
         return MangasPage(mangas, page < 5 && document.hasNextPage())
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = "$baseUrl/list".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
             .build()
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         return parseMangasPage(document)
     }
 
@@ -62,7 +62,7 @@ abstract class CodeArc : KeiSource() {
                 .addQueryParameter("q", query)
                 .addQueryParameter("limit", "50")
                 .build()
-            val mangas = client.get(searchUrl).parseAs<SearchResponseDto>().items.map { it.toSManga(baseUrl) }
+            val mangas = client.get(searchUrl, Fetch.XHR).parseAs<SearchResponseDto>().items.map { it.toSManga(baseUrl) }
             return MangasPage(mangas, false)
         }
 
@@ -97,7 +97,7 @@ abstract class CodeArc : KeiSource() {
                 }
             }
         }
-        val document = client.get(url.build()).asJsoup()
+        val document = client.get(url.build(), Fetch.DOCUMENT).asJsoup()
         return parseMangasPage(document)
     }
 
@@ -109,7 +109,7 @@ abstract class CodeArc : KeiSource() {
     private fun Element.mangaFromElement(titleSelector: String) = SManga.create().apply {
         setUrlWithoutDomain(absUrl("href"))
         title = selectFirst(titleSelector)!!.text()
-        thumbnail_url = selectFirst("img")?.absUrl("src")
+        thumbnailUrl = selectFirst("img")?.absUrl("src")
     }
 
     private fun Document.hasNextPage() = selectFirst("*[aria-label=Pagina siguiente]:not([disabled])") != null
@@ -124,18 +124,18 @@ abstract class CodeArc : KeiSource() {
         }?.takeIf { it.isNotEmpty() } ?: return null
         val mangaUrl = "$baseUrl/$slug"
 
-        return client.get(mangaUrl, rscHeaders).extractNextJs<DetailsResponseDto>()?.toSManga()?.apply {
+        return client.get(mangaUrl, rscHeaders, Fetch.XHR).extractNextJs<DetailsResponseDto>()?.toSManga()?.apply {
             setUrlWithoutDomain(mangaUrl)
             initialized = true
         }
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = client.get(getMangaUrl(manga), rscHeaders).extractNextJs<DetailsResponseDto>()!!.let { details ->
+    ): SMangaUpdate = client.get(getMangaUrl(manga), rscHeaders, Fetch.XHR).extractNextJs<DetailsResponseDto>()!!.let { details ->
         SMangaUpdate(details.toSManga(), details.toSChapterList())
     }
 
@@ -158,7 +158,7 @@ abstract class CodeArc : KeiSource() {
 
     override val supportsRelatedMangas = true
 
-    override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> = client.get(getMangaUrl(manga), rscHeaders)
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> = client.get(getMangaUrl(manga), rscHeaders, Fetch.XHR)
         .extractNextJs<List<RelatedItemDto>>()
         ?.map { it.toSManga() }
         .orEmpty()

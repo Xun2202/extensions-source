@@ -2,15 +2,16 @@ package eu.kanade.tachiyomi.extension.ru.yagamiproject
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.tryParseDate
@@ -24,7 +25,7 @@ import java.time.format.DateTimeFormatter
 @Source
 abstract class YagamiProject : KeiSource() {
     // Popular
-    override suspend fun getPopularManga(page: Int): MangasPage = searchMangaParse(client.get("$baseUrl/list-new/$page").asJsoup())
+    override suspend fun getPopularMangaList(page: Int): MangasPage = searchMangaParse(client.get("$baseUrl/list-new/$page", Fetch.DOCUMENT).asJsoup())
 
     private fun searchMangaParse(document: Document): MangasPage {
         val mangas = document.select(".list .group").map { element ->
@@ -34,7 +35,7 @@ abstract class YagamiProject : KeiSource() {
                     val baseTitle = it.attr("title")
                     title = if (baseTitle.isEmpty()) it.text() else baseTitle.split(" / ").min()
                 }
-                thumbnail_url = element.select(".cover_mini > img").attr("abs:src").replace("thumb_", "")
+                thumbnailUrl = element.select(".cover_mini > img").attr("abs:src").replace("thumb_", "")
             }
         }
         val hasNextPage = document.selectFirst(".panel_nav .button > a:last-child") != null
@@ -42,12 +43,12 @@ abstract class YagamiProject : KeiSource() {
     }
 
     // Latest
-    override suspend fun getLatestUpdates(page: Int): MangasPage = searchMangaParse(client.get("$baseUrl/latest/$page").asJsoup())
+    override suspend fun getLatestMangaList(page: Int): MangasPage = searchMangaParse(client.get("$baseUrl/latest/$page", Fetch.DOCUMENT).asJsoup())
 
     // Search
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         if (query.isNotBlank()) {
-            return searchMangaParse(client.get("$baseUrl/reader/search/?s=$query&p=$page").asJsoup())
+            return searchMangaParse(client.get("$baseUrl/reader/search/?s=$query&p=$page", Fetch.DOCUMENT).asJsoup())
         }
         val activeFilters = if (filters.isEmpty()) getFilterList() else filters
         activeFilters.firstInstanceOrNull<CategoryList>()?.let { filter ->
@@ -57,7 +58,7 @@ abstract class YagamiProject : KeiSource() {
                     addPathSegment(getCategoryList()[filter.state].name)
                     if (page > 1) addPathSegment(page.toString())
                 }.build()
-                return searchMangaParse(client.get(url).asJsoup())
+                return searchMangaParse(client.get(url, Fetch.DOCUMENT).asJsoup())
             }
         }
         activeFilters.firstInstanceOrNull<FormatList>()?.let { filter ->
@@ -66,10 +67,10 @@ abstract class YagamiProject : KeiSource() {
                     addPathSegment(getFormatList()[filter.state].query)
                     if (page > 1) addPathSegment(page.toString())
                 }.build()
-                return searchMangaParse(client.get(url).asJsoup())
+                return searchMangaParse(client.get(url, Fetch.DOCUMENT).asJsoup())
             }
         }
-        return getPopularManga(page)
+        return getPopularMangaList(page)
     }
 
     // Deeplink
@@ -78,19 +79,19 @@ abstract class YagamiProject : KeiSource() {
             val tmpManga = SManga.create().apply {
                 this.url = "/${url.pathSegments[0]}/${url.pathSegments[1]}/"
             }
-            return getMangaUpdate(tmpManga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+            return getMangaUpdate(tmpManga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
         }
         return null
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val url = getMangaUrl(manga)
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         val newManga = mangaDetailsParse(document, manga.url)
         val newChapter = chapterListParse(document)
         return SMangaUpdate(newManga, newChapter)
@@ -104,19 +105,20 @@ abstract class YagamiProject : KeiSource() {
             val titleStr = document.select("title").text()
                 .substringBefore(" :: Yagami").split(" :: ").sorted()
             title = titleStr.first().replace(":: ", "")
-            thumbnail_url = document.selectFirst(".cover img")!!.attr("abs:src")
+            thumbnailUrl = document.selectFirst(".cover img")!!.attr("abs:src")
             author = infoElement.selectFirst("li:contains(Автор(ы):)")?.text()
                 ?.substringAfter("Автор(ы): ")?.split(" / ")?.min()?.replace("N/A", "")
             artist = infoElement.selectFirst("li:contains(Художник(и):)")?.text()
                 ?.substringAfter("Художник(и): ")?.split(" / ")?.min()?.replace("N/A", "")
             status = when (infoElement.select("li:contains(Статус перевода:) span").first()?.text()) {
-                "онгоинг" -> SManga.ONGOING
-                "активный" -> SManga.ONGOING
-                "завершён" -> SManga.COMPLETED
-                else -> SManga.UNKNOWN
+                "онгоинг" -> SManga.Status.ONGOING
+                "активный" -> SManga.Status.ONGOING
+                "завершён" -> SManga.Status.COMPLETED
+                else -> SManga.Status.UNKNOWN
             }
-            genre = infoElement.select("li:contains(Жанры:)").first()?.text()
+            genres = infoElement.selectFirst("li:contains(Жанры:)")?.text()
                 ?.substringAfter("Жанры: ")
+                ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
 
             val altName = infoElement.selectFirst("li:contains(Название:)")?.textNodes()?.let { text ->
                 text.filter { it.text() != ":" }.joinToString { "\n- ${it.text()}" }
@@ -137,14 +139,13 @@ abstract class YagamiProject : KeiSource() {
             val chapter = element.select(".title a").first()!!
             val chapterScanDate = element.select(".meta_r")
             name = chapter.attr("title").ifBlank { chapter.text() }
-            chapter_number = name.substringBefore(":").substringAfterLast(" ")
+            chapterNumber = name.substringBefore(":").substringAfterLast(" ")
                 .substringAfterLast("№").substringAfterLast("#").toFloatOrNull()
                 ?: chapter.attr("href").substringBeforeLast("/").substringAfterLast("/").toFloatOrNull()
                 ?: -1f
             setUrlWithoutDomain(chapter.absUrl("href"))
-            date_upload = parseDate(chapterScanDate.text().substringAfter(", "))
-            scanlator = chapterScanDate.select("a").takeIf { it.isNotEmpty() }
-                ?.joinToString(" / ") { it.text() }
+            dateUpload = parseDate(chapterScanDate.text().substringAfter(", "))
+            scanlators = chapterScanDate.select("a").map { it.text() }
         }
     }
 
@@ -156,9 +157,9 @@ abstract class YagamiProject : KeiSource() {
 
     // Pages
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val initialDoc = client.get(getChapterUrl(chapter)).asJsoup()
+        val initialDoc = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val doc = if (initialDoc.selectFirst(".info")?.text()?.contains("mature contents") == true) {
-            client.post(getChapterUrl(chapter), adultBody).asJsoup()
+            client.post(getChapterUrl(chapter), Fetch.DOCUMENT, adultBody).asJsoup()
         } else {
             initialDoc
         }
@@ -175,7 +176,7 @@ abstract class YagamiProject : KeiSource() {
     }
 
     override suspend fun getImageUrl(page: Page): String {
-        val document = client.get(page.url).asJsoup()
+        val document = client.get(page.url, Fetch.DOCUMENT).asJsoup()
         val defaultImg = document.select("#page img").attr("abs:src")
         return if (defaultImg.contains("string(1)")) {
             document.select("#get_download").first()!!.absUrl("href")

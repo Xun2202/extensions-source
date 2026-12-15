@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.pt.rfdragonscan
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.extractNextJs
 import keiyoushi.utils.toJsonRequestBody
@@ -29,18 +30,17 @@ import java.util.concurrent.ConcurrentHashMap
 
 @Source
 abstract class RFDragonScan : KeiSource() {
-
     override fun OkHttpClient.Builder.configureClient() = addInterceptor(::loginInterceptor)
 
     // ============================== Popular ==============================
 
-    override suspend fun getPopularManga(page: Int) = getSearchMangaList(page, "", FilterList())
+    override suspend fun getPopularMangaList(page: Int) = getSearchMangaList(page, "", FilterList())
 
     // ============================== Latest ===============================
 
     override val supportsLatest = false
 
-    override suspend fun getLatestUpdates(page: Int) = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int) = throw UnsupportedOperationException()
 
     // ============================== Search ===============================
 
@@ -53,6 +53,7 @@ abstract class RFDragonScan : KeiSource() {
             headersBuilder()
                 .add("Rsc", "1")
                 .build(),
+            Fetch.XHR,
         ).extractNextJs<ProjectsPageDto>()
             ?: return MangasPage(emptyList(), false)
 
@@ -65,12 +66,12 @@ abstract class RFDragonScan : KeiSource() {
 
     // ============================ MangaUpdate ============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ) = coroutineScope {
+    ): SMangaUpdate {
         if (!UUID_REGEX.matches(manga.url)) {
             throw Exception("Migrar mangá de $name para $name (mesma extensão)")
         }
@@ -83,37 +84,36 @@ abstract class RFDragonScan : KeiSource() {
         val body = listOf(mangaId, mangaSlug)
             .toJsonRequestBody()
 
-        val updatedManga = async {
-            if (fetchDetails) {
-                val response = mangaUrl.postAction("getOne", body)
-                val dto = response.extractNextJs<MangaDetailsDto> {
-                    it is JsonObject && "synopsis" in it && "title" in it
-                } ?: throw IOException("Manga details not found")
+        return SMangaUpdate(
+            manga = {
+                if (fetchDetails) {
+                    val response = mangaUrl.postAction("getOne", body)
+                    val dto = response.extractNextJs<MangaDetailsDto> {
+                        it is JsonObject && "synopsis" in it && "title" in it
+                    } ?: throw IOException("Manga details not found")
 
-                dto.toSManga()
-            } else {
-                manga
-            }
-        }
+                    dto.toSManga()
+                } else {
+                    manga
+                }
+            },
+            chapters = {
+                if (fetchChapters) {
+                    val response = mangaUrl.postAction("getAllChapters", body)
+                    val seasonList = response.extractNextJs<SeasonListDto> {
+                        it is JsonObject && "groups" in it
+                    } ?: throw IOException("Chapters not found")
 
-        val updatedChapters = async {
-            if (fetchChapters) {
-                val response = mangaUrl.postAction("getAllChapters", body)
-                val seasonList = response.extractNextJs<SeasonListDto> {
-                    it is JsonObject && "groups" in it
-                } ?: throw IOException("Chapters not found")
-
-                seasonList.groups.orEmpty()
-                    .flatMap { it.chapters.orEmpty() }
-                    .filter { it.isUpcoming != true && it.hasRestriction != true }
-                    .map { it.toSChapter(mangaId, mangaSlug) }
-                    .sortedByDescending { it.name.substringAfter("Capítulo ").toFloatOrNull() ?: 0f }
-            } else {
-                chapters
-            }
-        }
-
-        SMangaUpdate(updatedManga.await(), updatedChapters.await())
+                    seasonList.groups.orEmpty()
+                        .flatMap { it.chapters.orEmpty() }
+                        .filter { it.isUpcoming != true && it.hasRestriction != true }
+                        .map { it.toSChapter(mangaId, mangaSlug) }
+                        .sortedByDescending { it.name.substringAfter("Capítulo ").toFloatOrNull() ?: 0f }
+                } else {
+                    chapters
+                }
+            },
+        )
     }
 
     // =============================== Pages ===============================
@@ -155,6 +155,7 @@ abstract class RFDragonScan : KeiSource() {
                 .add("Accept", "text/x-component")
                 .add("Referer", url)
                 .build(),
+            Fetch.XHR,
             body,
             ensureSuccess = ensureSuccess,
         )
@@ -185,7 +186,7 @@ abstract class RFDragonScan : KeiSource() {
             "$baseUrl/00000000/dummy/capitulo/1",
         ).map { url ->
             async {
-                client.get(url, ensureSuccess = false)
+                client.get(url, Fetch.DOCUMENT, ensureSuccess = false)
                     .asJsoup()
                     .select("script[src]")
                     .map { it.absUrl("src") }
@@ -197,7 +198,7 @@ abstract class RFDragonScan : KeiSource() {
 
         scripts.map { url ->
             async {
-                client.get(url, ensureSuccess = false).use {
+                client.get(url, Fetch.SCRIPT, ensureSuccess = false).use {
                     ACTION_ID_REGEX.findAll(it.body.string()).map { m -> m.destructured }.toList()
                 }
             }

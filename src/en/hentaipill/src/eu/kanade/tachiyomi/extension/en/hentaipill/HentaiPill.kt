@@ -2,15 +2,16 @@ package eu.kanade.tachiyomi.extension.en.hentaipill
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
-import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.source.model.UpdateStrategy
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.tryParseDateTime
@@ -24,9 +25,9 @@ import java.time.format.DateTimeFormatter
 @Source
 abstract class HentaiPill : KeiSource() {
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getMangaList("popular", page)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getMangaList("popular", page)
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getMangaList("language/english", page)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getMangaList("language/english", page)
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         if (query.isNotBlank()) {
@@ -36,7 +37,7 @@ abstract class HentaiPill : KeiSource() {
                 addQueryParameter("page", page.toString())
                 filters.firstInstance<SortFilter>().toUriPart().takeIf { it.isNotEmpty() }?.let { addQueryParameter("sort", it) }
             }.build()
-            return parseMangaList(client.get(url).asJsoup())
+            return parseMangaList(client.get(url, Fetch.DOCUMENT).asJsoup())
         }
 
         val tag = filters.filterIsInstance<TagFilter>().firstOrNull { it.state.isNotBlank() }
@@ -49,7 +50,7 @@ abstract class HentaiPill : KeiSource() {
             addPathSegments(path)
             if (page > 1) addPathSegment(page.toString())
         }.build()
-        return parseMangaList(client.get(url).asJsoup())
+        return parseMangaList(client.get(url, Fetch.DOCUMENT).asJsoup())
     }
 
     private fun parseMangaList(document: Document): MangasPage {
@@ -58,7 +59,7 @@ abstract class HentaiPill : KeiSource() {
                 val link = element.selectFirst("a[href*=/gallery/]")!!
                 url = link.absUrl("href").toHttpUrl().pathSegments[1]
                 title = link.selectFirst("span")!!.text()
-                thumbnail_url = link.selectFirst("img.lazy")?.absUrl("data-src")
+                thumbnailUrl = link.selectFirst("img.lazy")?.absUrl("data-src")
             }
         }
         val hasNextPage = document.selectFirst("ul.pagination a[rel=next]") != null
@@ -71,51 +72,51 @@ abstract class HentaiPill : KeiSource() {
         val slug = url.pathSegments.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: return null
 
         val manga = SManga.create().apply { this.url = slug }
-        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         val details = SManga.create().apply {
             url = manga.url
             title = document.selectFirst("div.reading-page-header h1")!!.text()
-            thumbnail_url = document.selectFirst("button.js-button-favorite")?.absUrl("data-cover")
+            thumbnailUrl = document.selectFirst("button.js-button-favorite")?.absUrl("data-cover")
             artist = document.tableRow("Artists")
             author = artist
-            genre = document.tableRow("Tags")
+            genres = document.tableLinks("Tags")
             description = buildString {
                 document.tableRow("Parodies")?.let { appendLine("Parodies: $it") }
                 document.tableRow("Characters")?.let { appendLine("Characters: $it") }
             }.trim().ifEmpty { null }
-            status = SManga.COMPLETED
-            update_strategy = UpdateStrategy.ONLY_FETCH_ONCE
+            status = SManga.Status.COMPLETED
+            updateStrategy = UpdateStrategy.ONLY_FETCH_ONCE
         }
 
         val chapter = SChapter.create().apply {
             url = manga.url
             name = "Chapter"
-            date_upload = dateFormat.tryParseDateTime(document.selectFirst("div.reading-page-header-data span")?.ownText())
+            dateUpload = dateFormat.tryParseDateTime(document.selectFirst("div.reading-page-header-data span")?.ownText())
         }
 
         return SMangaUpdate(details, listOf(chapter))
     }
 
-    private fun Document.tableRow(label: String): String? = select(".table-row:has(.table-label:containsOwn($label)) .table-value a")
-        .joinToString { it.text() }
-        .ifEmpty { null }
+    private fun Document.tableLinks(label: String): List<String> = select(".table-row:has(.table-label:containsOwn($label)) .table-value a").map { it.text() }
+
+    private fun Document.tableRow(label: String): String? = tableLinks(label).joinToString().ifEmpty { null }
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/gallery/${manga.url}"
 
     override fun getChapterUrl(chapter: SChapter): String = "$baseUrl/gallery/${chapter.url}"
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         return document.select("div.reading-pages-content img.lazy").mapIndexed { index, img ->
             Page(index, imageUrl = img.absUrl("data-src"))
         }

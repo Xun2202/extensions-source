@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.pt.fliptru
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -22,13 +23,13 @@ import java.io.IOException
 @Source
 abstract class Fliptru : KeiSource() {
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         if (page > 1) return MangasPage(emptyList(), false)
-        val document = client.get("$baseUrl/most_popular_list/").asJsoup()
+        val document = client.get("$baseUrl/most_popular_list/", Fetch.DOCUMENT).asJsoup()
         return MangasPage(parseComicCards(document), false)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getBrowsePage("$baseUrl/comics/all", page)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getBrowsePage("$baseUrl/comics/all", page)
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         if (query.isNotBlank()) {
@@ -44,7 +45,7 @@ abstract class Fliptru : KeiSource() {
         val url = base.toHttpUrl().newBuilder()
             .apply { if (page > 1) addQueryParameter("page", page.toString()) }
             .build()
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         val hasNextPage = document.selectFirst("#loadMoreComics a") != null
         return MangasPage(parseComicCards(document), hasNextPage)
     }
@@ -53,7 +54,7 @@ abstract class Fliptru : KeiSource() {
         val url = "$baseUrl/search/".toHttpUrl().newBuilder()
             .addQueryParameter("term", query)
             .build()
-        val mangas = client.get(url).parseAs<List<SearchResultDto>>()
+        val mangas = client.get(url, Fetch.XHR).parseAs<List<SearchResultDto>>()
             .mapNotNull { result ->
                 val path = result.url.substringBefore("?").removeSuffix("/info")
                 if (!path.startsWith("/comic/")) return@mapNotNull null
@@ -78,7 +79,7 @@ abstract class Fliptru : KeiSource() {
             SManga.create().apply {
                 this.url = url
                 this.title = title
-                thumbnail_url = thumbnailRegex.find(card.attr("style"))?.groupValues?.get(1)
+                thumbnailUrl = thumbnailRegex.find(card.attr("style"))?.groupValues?.get(1)
             }
         }
         .distinctBy { it.url }
@@ -94,13 +95,13 @@ abstract class Fliptru : KeiSource() {
         }
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(baseUrl + manga.url).asJsoup()
+        val document = client.get(baseUrl + manga.url, Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(
             manga = parseMangaDetails(document, manga.url),
             chapters = parseChapterList(document),
@@ -119,7 +120,7 @@ abstract class Fliptru : KeiSource() {
         return SManga.create().apply {
             url = mangaUrl
             this.title = title
-            thumbnail_url = ld?.image?.ifBlank { null }
+            thumbnailUrl = ld?.image?.ifBlank { null }
                 ?: document.selectFirst("meta[property=og:image]")?.attr("content")
             description = buildList {
                 val desc = ld?.description?.ifBlank { null }
@@ -129,7 +130,7 @@ abstract class Fliptru : KeiSource() {
                 ld?.author?.name?.takeIf { it.isNotBlank() }?.let { add("Autor: @$it") }
             }.joinToString("\n\n").ifEmpty { null }
             author = ld?.author?.name?.ifBlank { null }
-            genre = ld?.genre?.ifBlank { null }
+            genres = ld?.genre?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
         }
     }
 
@@ -145,15 +146,15 @@ abstract class Fliptru : KeiSource() {
                 SChapter.create().apply {
                     url = path
                     this.name = name
-                    chapter_number = slug.toFloatOrNull() ?: 0f
+                    chapterNumber = slug.toFloatOrNull() ?: 0f
                 }
             }
             .distinctBy { it.url }
-            .sortedByDescending { it.chapter_number }
+            .sortedByDescending { it.chapterNumber }
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val response = client.get(baseUrl + chapter.url)
+        val response = client.get(baseUrl + chapter.url, Fetch.DOCUMENT)
         if (response.request.url.encodedPath.startsWith("/users/")) {
             throw IOException("Este capítulo exige login (restrito por idade)")
         }

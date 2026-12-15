@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "Paradise Scans"
-    versionCode = 23
+    versionCode = 25
     contentWarning = ContentWarning.NSFW
-    libVersion = "1.6"
 
     source {
         lang = "en"

@@ -2,16 +2,17 @@ package eu.kanade.tachiyomi.extension.en.mangahere
 
 import app.cash.quickjs.QuickJs
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.addCookie
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.tryParseDate
 import kotlinx.serialization.json.JsonElement
@@ -37,8 +38,8 @@ abstract class Mangahere : KeiSource() {
 
     // Popular Manga
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val document = client.get("$baseUrl/directory/$page.htm").asJsoup()
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val document = client.get("$baseUrl/directory/$page.htm", Fetch.DOCUMENT).asJsoup()
         val mangas = document.select(popularMangaSelector()).map { popularMangaFromElement(it) }
         val hasNextPage = document.selectFirst(popularMangaNextPageSelector()) != null
         return MangasPage(mangas, hasNextPage)
@@ -53,14 +54,14 @@ abstract class Mangahere : KeiSource() {
         val titleElement = element.selectFirst("a")!!
         manga.title = titleElement.attr("title")
         manga.setUrlWithoutDomain(titleElement.absUrl("href"))
-        manga.thumbnail_url = element.selectFirst("img.manga-list-1-cover")?.absUrl("src")
+        manga.thumbnailUrl = element.selectFirst("img.manga-list-1-cover")?.absUrl("src")
         return manga
     }
 
     // Latest Updates
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val document = client.get("$baseUrl/directory/$page.htm?latest").asJsoup()
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        val document = client.get("$baseUrl/directory/$page.htm?latest", Fetch.DOCUMENT).asJsoup()
         val mangas = document.select(latestUpdatesSelector()).map { popularMangaFromElement(it) }
         val hasNextPage = document.selectFirst(latestUpdatesNextPageSelector()) != null
         return MangasPage(mangas, hasNextPage)
@@ -126,7 +127,7 @@ abstract class Mangahere : KeiSource() {
             addEncodedQueryParameter("name", null)
         }
 
-        val document = client.get(url.build()).asJsoup()
+        val document = client.get(url.build(), Fetch.DOCUMENT).asJsoup()
         val mangas = document.select(searchMangaSelector()).map { searchMangaFromElement(it) }
         val hasNextPage = document.selectFirst(searchMangaNextPageSelector()) != null
         return MangasPage(mangas, hasNextPage)
@@ -141,7 +142,7 @@ abstract class Mangahere : KeiSource() {
         val titleEl = element.selectFirst(".manga-list-4-item-title > a")
         manga.setUrlWithoutDomain(titleEl?.absUrl("href") ?: "")
         manga.title = titleEl?.attr("title") ?: ""
-        manga.thumbnail_url = element
+        manga.thumbnailUrl = element
             .selectFirst("img.manga-list-4-cover")
             ?.absUrl("src")
         return manga
@@ -149,21 +150,21 @@ abstract class Mangahere : KeiSource() {
 
     // Manga Details
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val updatedManga = mangaDetailsFromDocument(document)
         val updatedChapters = chapterListFromDocument(document)
 
         // Explicitly ignoring `fetchChapters` as we would otherwise provide incomplete data
         // Get a chapter, check if the manga is licensed.
         val aChapterUrl = getChapterUrl(updatedChapters.first())
-        val aChapterDocument = client.get(aChapterUrl).asJsoup()
-        if (aChapterDocument.select("p.detail-block-content").hasText()) updatedManga.status = SManga.LICENSED
+        val aChapterDocument = client.get(aChapterUrl, Fetch.DOCUMENT).asJsoup()
+        if (aChapterDocument.select("p.detail-block-content").hasText()) updatedManga.status = SManga.Status.LICENSED
 
         return SMangaUpdate(updatedManga, updatedChapters)
     }
@@ -171,15 +172,15 @@ abstract class Mangahere : KeiSource() {
     private fun mangaDetailsFromDocument(document: Document): SManga {
         val manga = SManga.create()
         manga.author = document.selectFirst(".detail-info-right-say > a")?.text()
-        manga.genre = document.select(".detail-info-right-tag-list > a").joinToString { it.text() }
+        manga.genres = document.select(".detail-info-right-tag-list > a").map { it.text() }
         manga.description = document.selectFirst(".fullcontent")?.text()
-        manga.thumbnail_url = document.selectFirst("img.detail-info-cover-img")?.absUrl("src")
+        manga.thumbnailUrl = document.selectFirst("img.detail-info-cover-img")?.absUrl("src")
 
         document.selectFirst("span.detail-info-right-title-tip")?.text()?.also { statusText ->
             when {
-                statusText.contains("ongoing", true) -> manga.status = SManga.ONGOING
-                statusText.contains("completed", true) -> manga.status = SManga.COMPLETED
-                else -> manga.status = SManga.UNKNOWN
+                statusText.contains("ongoing", true) -> manga.status = SManga.Status.ONGOING
+                statusText.contains("completed", true) -> manga.status = SManga.Status.COMPLETED
+                else -> manga.status = SManga.Status.UNKNOWN
             }
         }
 
@@ -194,7 +195,7 @@ abstract class Mangahere : KeiSource() {
         val chapter = SChapter.create()
         chapter.setUrlWithoutDomain(element.selectFirst("a")!!.absUrl("href"))
         chapter.name = element.selectFirst("a p.title3")!!.text()
-        chapter.date_upload = element.selectFirst("a p.title2")?.text()?.let { parseChapterDate(it) } ?: 0
+        chapter.dateUpload = element.selectFirst("a p.title2")?.text()?.let { parseChapterDate(it) } ?: 0
         return chapter
     }
 
@@ -222,7 +223,7 @@ abstract class Mangahere : KeiSource() {
     // Pages
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val bar = document.select("script[src*=chapter_bar]")
 
         // if-branch is for webtoon reader, else is for page-by-page
@@ -302,7 +303,6 @@ abstract class Mangahere : KeiSource() {
         val requestUrl = pageUrl.newBuilder().fragment(null).build()
         val pageHeaders = headers.newBuilder()
             .set("Referer", referer)
-            .set("Accept", "*/*")
             .set("Accept-Language", "en-US,en;q=0.9")
             .set("X-Requested-With", "XMLHttpRequest")
             .build()
@@ -314,7 +314,7 @@ abstract class Mangahere : KeiSource() {
             } else {
                 requestUrl.newBuilder().setQueryParameter("key", "").build()
             }
-            responseText = client.get(url, pageHeaders).use { it.body.string() }
+            responseText = client.get(url, pageHeaders, Fetch.XHR).use { it.body.string() }
             if (responseText.isNotEmpty()) {
                 return parseImageUrl(responseText)
             }

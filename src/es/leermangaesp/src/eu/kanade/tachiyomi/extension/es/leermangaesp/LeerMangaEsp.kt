@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.es.leermangaesp
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -30,8 +31,8 @@ abstract class LeerMangaEsp : KeiSource() {
         get() = (baseUrl.replace("https://", "https://images.") + "/file/leermangaesp").toHttpUrl()
 
     // ========================= Popular =========================
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val allMangas = client.get(baseUrl).asJsoup()
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val allMangas = client.get(baseUrl, Fetch.DOCUMENT).asJsoup()
             .selectFirst("script#ssr-trends-data")
             ?.data()
             .orEmpty()
@@ -44,13 +45,13 @@ abstract class LeerMangaEsp : KeiSource() {
     }
 
     // ========================= Latest =========================
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = baseUrl.toHttpUrl().newBuilder()
             .addPathSegment("api")
             .addPathSegment("latest_chapters_with_dates")
             .build()
 
-        val allMangas = client.get(url).parseAs<List<HomeGridMangaDto>>()
+        val allMangas = client.get(url, Fetch.XHR).parseAs<List<HomeGridMangaDto>>()
         val sortedMangas = allMangas.sortedByDescending { it.fechaPublicacion.orEmpty() }
 
         return MangasPage(
@@ -67,7 +68,7 @@ abstract class LeerMangaEsp : KeiSource() {
             ?.takeIf { it.isNotBlank() }
             ?: return null
 
-        return parseMangaDetails(client.get(mangaUrlFromSlug(mangaSlug)).asJsoup())
+        return parseMangaDetails(client.get(mangaUrlFromSlug(mangaSlug), Fetch.DOCUMENT).asJsoup())
     }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -88,7 +89,7 @@ abstract class LeerMangaEsp : KeiSource() {
             genres = selectedGenres,
         )
 
-        val dto = client.get(url).parseAs<MangaListDto>()
+        val dto = client.get(url, Fetch.XHR).parseAs<MangaListDto>()
 
         return MangasPage(
             mangas = dto.resultados.mapNotNull { it.toSManga(imageBaseUrl) },
@@ -105,13 +106,13 @@ abstract class LeerMangaEsp : KeiSource() {
     // ========================= Details =========================
     override fun getMangaUrl(manga: SManga): String = mangaUrlFromSlug(manga.url).toString()
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        var document = client.get(mangaUrlFromSlug(manga.url)).asJsoup()
+        var document = client.get(mangaUrlFromSlug(manga.url), Fetch.DOCUMENT).asJsoup()
         val details = parseMangaDetails(document)
 
         if (!fetchChapters) return SMangaUpdate(details, chapters)
@@ -132,7 +133,7 @@ abstract class LeerMangaEsp : KeiSource() {
                 ?.let { document.location().toHttpUrl().resolve(it) }
                 ?: break
 
-            document = client.get(nextUrl).asJsoup()
+            document = client.get(nextUrl, Fetch.DOCUMENT).asJsoup()
         }
 
         return SMangaUpdate(details, chapterList)
@@ -155,7 +156,7 @@ abstract class LeerMangaEsp : KeiSource() {
 
     // ========================= Pages =========================
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         return document.select("#cascade-view img.manga-image").mapIndexed { i, img ->
             Page(i, "", img.attr("abs:src"))
         }
@@ -197,12 +198,12 @@ abstract class LeerMangaEsp : KeiSource() {
         }
     }
 
-    private fun parseStatus(statusText: String): Int {
+    private fun parseStatus(statusText: String): SManga.Status {
         val normalized = statusText.lowercase(Locale.ROOT)
         return when {
-            "en curso" in normalized -> SManga.ONGOING
-            "finalizado" in normalized || "completo" in normalized -> SManga.COMPLETED // NOTE: All entries are currently marked as 'en curso' by the source
-            else -> SManga.UNKNOWN
+            "en curso" in normalized -> SManga.Status.ONGOING
+            "finalizado" in normalized || "completo" in normalized -> SManga.Status.COMPLETED // NOTE: All entries are currently marked as 'en curso' by the source
+            else -> SManga.Status.UNKNOWN
         }
     }
 
@@ -229,7 +230,7 @@ abstract class LeerMangaEsp : KeiSource() {
             SChapter.create().apply {
                 url = chapterPath
                 name = chapterName
-                date_upload = chapterDateFormat.tryParseDate(element.selectFirst(".chapter-date")?.text()?.trim())
+                dateUpload = chapterDateFormat.tryParseDate(element.selectFirst(".chapter-date")?.text()?.trim())
             }
         }
     }
@@ -245,18 +246,16 @@ abstract class LeerMangaEsp : KeiSource() {
         return SManga.create().apply {
             url = slug
             title = titleText
-            thumbnail_url = document.selectFirst("img.manga-cover")?.attr("abs:src")
+            thumbnailUrl = document.selectFirst("img.manga-cover")?.attr("abs:src")
             description = document.selectFirst("#synopsis-text")?.text()?.trim()
-            genre = document.parseGenres()
+            genres = document.parseGenres()
             status = parseStatus(document.selectFirst("#info-block .info-value")?.text().orEmpty())
         }
     }
 
-    private fun Document.parseGenres(): String? = select(".info-generos .genero-item")
-        .map { it.text().trim() }
+    private fun Document.parseGenres(): List<String> = select(".info-generos .genero-item")
+        .map { it.text() }
         .filter { it.isNotBlank() }
-        .joinToString(", ")
-        .takeIf { it.isNotBlank() }
 
     companion object {
         const val PAGE_SIZE = 20

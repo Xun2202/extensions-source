@@ -2,15 +2,16 @@ package eu.kanade.tachiyomi.extension.es.lectormangalat
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.stringOrNull
@@ -21,14 +22,13 @@ import okhttp3.OkHttpClient
 
 @Source
 abstract class LectorMangaLat : KeiSource() {
-
     private val apiUrl = "https://$API_HOST/api"
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 2) { it.host == API_HOST }
 
-    override suspend fun getPopularManga(page: Int) = search(page, "", "views", null)
+    override suspend fun getPopularMangaList(page: Int) = search(page, "", "views", null)
 
-    override suspend fun getLatestUpdates(page: Int) = search(page, "", null, null)
+    override suspend fun getLatestMangaList(page: Int) = search(page, "", null, null)
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val sort = filters.firstInstanceOrNull<SortFilter>()?.value
@@ -43,7 +43,7 @@ abstract class LectorMangaLat : KeiSource() {
             status?.let { addQueryParameter("estado", it) }
             addQueryParameter("page", page.toString())
         }.build()
-        val result = client.get(url).parseAs<SeriesListDto>()
+        val result = client.get(url, Fetch.XHR).parseAs<SeriesListDto>()
         // The API lists some broken entries without a slug
         return MangasPage(result.data.filter { it.slug.isNotEmpty() }.map { it.toSManga() }, result.hasNextPage)
     }
@@ -57,24 +57,24 @@ abstract class LectorMangaLat : KeiSource() {
         if (url.host != baseUrl.toHttpUrl().host) return null
         val segments = url.pathSegments.filter(String::isNotBlank)
         if (segments.size < 2 || segments[0] != "comics") return null
-        return client.get("$apiUrl/series/${segments[1]}").parseAs<SeriesDetailsDto>().data.toSMangaDetails()
+        return client.get("$apiUrl/series/${segments[1]}", Fetch.XHR).parseAs<SeriesDetailsDto>().data.toSMangaDetails()
     }
 
     override fun getMangaUrl(manga: SManga) = "$baseUrl/comics/${manga.memo["slug"]!!.stringOrNull}"
 
     override fun getChapterUrl(chapter: SChapter) = "$baseUrl/comics/${chapter.memo["series"]!!.stringOrNull}/capitulo-${chapter.memo["number"]!!.stringOrNull}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val series = client.get("$apiUrl/series/${manga.memo["slug"]!!.stringOrNull}").parseAs<SeriesDetailsDto>().data
+        val series = client.get("$apiUrl/series/${manga.memo["slug"]!!.stringOrNull}", Fetch.XHR).parseAs<SeriesDetailsDto>().data
         return SMangaUpdate(series.toSMangaDetails(), series.capitulos.map { it.toSChapter(series.slug) })
     }
 
-    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get("$apiUrl/capitulos/${chapter.url}")
+    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get("$apiUrl/capitulos/${chapter.url}", Fetch.XHR)
         .parseAs<ChapterPagesDto>()
         .data.paginas
         .mapIndexed { i, url -> Page(i, imageUrl = url) }

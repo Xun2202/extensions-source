@@ -3,18 +3,18 @@ package eu.kanade.tachiyomi.extension.ja.mangatoshokanz
 import android.util.Base64
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
+import keiyoushi.network.fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -27,7 +27,6 @@ import org.jsoup.nodes.Document
 
 @Source
 abstract class MangaToshokanZ : KeiSource() {
-
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addNetworkInterceptor(::r18Interceptor)
         .addInterceptor(DescrambleInterceptor())
 
@@ -51,6 +50,7 @@ abstract class MangaToshokanZ : KeiSource() {
             val r18Request = Request.Builder()
                 .url(url)
                 .head()
+                .fetch(Fetch.DOCUMENT)
                 .build()
 
             isR18 = true
@@ -60,12 +60,12 @@ abstract class MangaToshokanZ : KeiSource() {
         return chain.proceed(request)
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val mangas = client.get("$baseUrl/ranking/views").asJsoup().toMangas("ul.rankingListThum > li")
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val mangas = client.get("$baseUrl/ranking/views", Fetch.DOCUMENT).asJsoup().toMangas("ul.rankingListThum > li")
         return MangasPage(mangas, false)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = baseUrl.toHttpUrl().newBuilder()
             .addPathSegments("title/addpage_renewal")
             .addQueryParameter("type", "official")
@@ -73,7 +73,7 @@ abstract class MangaToshokanZ : KeiSource() {
             .addQueryParameter("page", page.toString())
             .build()
 
-        return client.get(url, xhrHeaders).asJsoup().toMangasPage()
+        return client.get(url, xhrHeaders, Fetch.XHR).asJsoup().toMangasPage()
     }
 
     private fun Document.toMangasPage(): MangasPage {
@@ -106,7 +106,7 @@ abstract class MangaToshokanZ : KeiSource() {
             }
         }
 
-        return client.get(url.build(), xhrHeaders).asJsoup().toMangasPage()
+        return client.get(url.build(), xhrHeaders, Fetch.XHR).asJsoup().toMangasPage()
     }
 
     private fun Document.toMangas(selector: String): List<SManga> = select(selector).filterNot { li ->
@@ -117,7 +117,7 @@ abstract class MangaToshokanZ : KeiSource() {
             url = li.selectFirst("a[href*=/detail/]")!!.attr("href").substringAfterLast("/")
             title = li.selectFirst("h2, span.trim")!!.text()
 
-            thumbnail_url = li.selectFirst("img")!!.attr("data-src").ifBlank {
+            thumbnailUrl = li.selectFirst("img")!!.attr("data-src").ifBlank {
                 li.selectFirst("img")!!.attr("src")
             }
         }
@@ -129,17 +129,15 @@ abstract class MangaToshokanZ : KeiSource() {
 
     private class Sort : Filter.Select<String>("Sort", sortBy)
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val details = async { if (fetchDetails) getMangaDetails(manga) else manga }
-        val chapterList = async { if (fetchChapters) getChapterList(manga) else chapters }
-
-        SMangaUpdate(details.await(), chapterList.await())
-    }
+    ): SMangaUpdate = SMangaUpdate(
+        manga = { if (fetchDetails) getMangaDetails(manga) else manga },
+        chapters = { if (fetchChapters) getChapterList(manga) else chapters },
+    )
 
     // in this manga details section we use book/detail/id since it have tags over series/detail/id
     override fun getMangaUrl(manga: SManga): String {
@@ -154,7 +152,7 @@ abstract class MangaToshokanZ : KeiSource() {
         // instead of manga url that contain series id which used for the chapter section later
         // example: https://www.mangaz.com/series/detail/224931 (manga url)
         //          https://books.j-comi.jp/Books/224/224932/thumb160_1713230205.jpg (thumbnail url)
-        val bookId = manga.thumbnail_url!!.substringBeforeLast("/").substringAfterLast("/")
+        val bookId = manga.thumbnailUrl!!.substringBeforeLast("/").substringAfterLast("/")
         return baseUrl.toHttpUrl().newBuilder()
             .addPathSegments("book/detail")
             .addPathSegment(bookId)
@@ -163,7 +161,7 @@ abstract class MangaToshokanZ : KeiSource() {
     }
 
     private suspend fun getMangaDetails(manga: SManga): SManga {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         // credit label is e.g. 作, 原作, 著 (writer) or 画, 作画, マンガ (artist)
         val (artists, authors) = document.select("span.bookinfoDetailAuthor:has(a)").partition { span ->
@@ -173,12 +171,12 @@ abstract class MangaToshokanZ : KeiSource() {
         return SManga.create().apply {
             url = manga.url
             title = manga.title
-            thumbnail_url = manga.thumbnail_url
+            thumbnailUrl = manga.thumbnailUrl
             author = authors.joinToString { it.selectFirst("a")!!.text() }.ifEmpty { null }
             artist = artists.joinToString { it.selectFirst("a")!!.text() }.ifEmpty { null }
             description = document.selectFirst(".wordbreak")?.text()
-            genre = document.select("#tags li.tag a").joinToString { it.text() }
-            status = SManga.UNKNOWN
+            genres = document.select("#tags li.tag a").map { it.text() }
+            status = SManga.Status.UNKNOWN
         }
     }
 
@@ -190,7 +188,7 @@ abstract class MangaToshokanZ : KeiSource() {
             .addPathSegment(manga.url)
             .build()
 
-        val response = client.get(seriesUrl)
+        val response = client.get(seriesUrl, Fetch.DOCUMENT)
         val isBook = response.request.url.pathSegments.first() == "book"
         val document = response.asJsoup()
 
@@ -200,8 +198,8 @@ abstract class MangaToshokanZ : KeiSource() {
                 SChapter.create().apply {
                     name = document.selectFirst(".GA4_booktitle")!!.text()
                     url = document.baseUri().substringAfterLast("/")
-                    chapter_number = 1f
-                    date_upload = 0
+                    chapterNumber = 1f
+                    dateUpload = 0
                 },
             )
         }
@@ -211,8 +209,8 @@ abstract class MangaToshokanZ : KeiSource() {
             SChapter.create().apply {
                 name = li.selectFirst(".title")!!.text()
                 url = li.selectFirst("a")!!.attr("href").substringAfterLast("/")
-                chapter_number = i.toFloat()
-                date_upload = 0
+                chapterNumber = i.toFloat()
+                dateUpload = 0
             }
         }.reversed()
     }
@@ -224,7 +222,7 @@ abstract class MangaToshokanZ : KeiSource() {
         .toString()
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val encodedDoc = client.get(getChapterUrl(chapter)).asJsoup().selectFirst("#doc")!!.text()
+        val encodedDoc = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup().selectFirst("#doc")!!.text()
         val doc = Base64.decode(encodedDoc, Base64.DEFAULT).toString(Charsets.UTF_8).parseAs<ViewerDoc>()
         val dir = doc.location.base + doc.location.scrambleDir
 

@@ -1,13 +1,14 @@
 package eu.kanade.tachiyomi.extension.pt.shiraiscans
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -24,11 +25,11 @@ abstract class ShiraiScans : KeiSource() {
 
     // ============================== Popular ==============================
 
-    override suspend fun getPopularManga(page: Int) = getSearchMangaList(page, "", FilterList())
+    override suspend fun getPopularMangaList(page: Int) = getSearchMangaList(page, "", FilterList())
 
     // ============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int) = parseLatest(client.get(baseUrl))
+    override suspend fun getLatestMangaList(page: Int) = parseLatest(client.get(baseUrl, Fetch.DOCUMENT))
 
     private fun parseLatest(response: Response): MangasPage {
         val document = response.asJsoup()
@@ -38,7 +39,7 @@ abstract class ShiraiScans : KeiSource() {
                 val onClick = it.attr("onclick")
                 url = "/" + onClick.substringAfter("href='").substringBefore("'")
                 title = it.selectFirst(".manga-title")!!.text()
-                thumbnail_url = it.selectFirst(".manga-cover")?.absUrl("src")
+                thumbnailUrl = it.selectFirst(".manga-cover")?.absUrl("src")
             }
         }
 
@@ -59,7 +60,7 @@ abstract class ShiraiScans : KeiSource() {
             addQueryParameter("offset", offset.toString())
         }.build()
 
-        return parseSearch(client.get(url))
+        return parseSearch(client.get(url, Fetch.DOCUMENT))
     }
 
     private fun parseSearch(response: Response): MangasPage {
@@ -71,7 +72,7 @@ abstract class ShiraiScans : KeiSource() {
                 val onClick = it.attr("onclick")
                 url = "/" + onClick.substringAfter("href='").substringBefore("'")
                 title = it.selectFirst(".library-title")!!.text()
-                thumbnail_url = it.selectFirst(".library-cover")?.absUrl("src")
+                thumbnailUrl = it.selectFirst(".library-cover")?.absUrl("src")
             }
         }
 
@@ -80,13 +81,13 @@ abstract class ShiraiScans : KeiSource() {
 
     // ============================== Details ==============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val doc = client.get(getMangaUrl(manga)).asJsoup()
+        val doc = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(
             parseDetails(doc),
             parseChapters(doc),
@@ -95,19 +96,19 @@ abstract class ShiraiScans : KeiSource() {
 
     private fun parseDetails(document: Document) = SManga.create().apply {
         title = document.selectFirst(".obra-titulo")!!.text()
-        thumbnail_url = document.selectFirst(".obra-capa-grande")?.absUrl("src")
+        thumbnailUrl = document.selectFirst(".obra-capa-grande")?.absUrl("src")
         author = document.selectFirst(".info-linha:contains(Autor) span:last-child")?.text()?.takeIf { it != "?" }
         artist = document.selectFirst(".info-linha:contains(Artista) span:last-child")?.text()?.takeIf { it != "?" }
         description = document.selectFirst(".obra-sinopse")?.text()
-        genre = document.select(".obra-generos .genero-badge").joinToString { it.text().removePrefix("#") }
+        genres = document.select(".obra-generos .genero-badge").map { it.text().removePrefix("#") }
 
         val statusText = document.selectFirst(".info-linha:contains(Status) span:last-child")?.text()
         status = when {
-            statusText == null -> SManga.UNKNOWN
-            statusText.contains("Lançamento", true) -> SManga.ONGOING
-            statusText.contains("Completo", true) -> SManga.COMPLETED
-            statusText.contains("Hiato", true) -> SManga.ON_HIATUS
-            else -> SManga.UNKNOWN
+            statusText == null -> SManga.Status.UNKNOWN
+            statusText.contains("Lançamento", true) -> SManga.Status.ONGOING
+            statusText.contains("Completo", true) -> SManga.Status.COMPLETED
+            statusText.contains("Hiato", true) -> SManga.Status.ON_HIATUS
+            else -> SManga.Status.UNKNOWN
         }
     }
 
@@ -117,7 +118,7 @@ abstract class ShiraiScans : KeiSource() {
         SChapter.create().apply {
             url = "/" + it.attr("href")
             name = it.selectFirst(".capitulo-title")!!.text().replace("NOVO", "").trim()
-            date_upload = it.selectFirst(".capitulo-date")?.text()?.let { dateStr ->
+            dateUpload = it.selectFirst(".capitulo-date")?.text()?.let { dateStr ->
                 dateFormat.tryParseDate(dateStr)
             } ?: 0L
         }
@@ -126,7 +127,7 @@ abstract class ShiraiScans : KeiSource() {
     // =============================== Pages ===============================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val script = document.selectFirst("script:containsData(pagesData)")?.data()
             ?: throw Exception("Script com dados das páginas não encontrado")
 

@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.ja.mangakuro
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
 import okhttp3.HttpUrl
@@ -20,17 +21,16 @@ import java.util.Calendar
 
 @Source
 abstract class MangaKuro : KeiSource() {
-
     private val chapterIdRegex = Regex("""CHAPTER_ID\s*=\s*(\d+);""")
     private val dateRegex = Regex("""(\d+)""")
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getMangaListPage("all-manga", page, "sort", "views")
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getMangaListPage("all-manga", page, "sort", "views")
 
     // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getMangaListPage("all-manga", page, "sort", "latest-updated")
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getMangaListPage("all-manga", page, "sort", "latest-updated")
 
     // =============================== Search ===============================
 
@@ -44,7 +44,7 @@ abstract class MangaKuro : KeiSource() {
         val slug = url.pathSegments.getOrNull(1)?.takeIf { it.isNotBlank() } ?: return null
         val mangaUrl = "/manga/$slug"
 
-        return mangaDetailsParse(client.get(baseUrl + mangaUrl).asJsoup(), SManga.create())
+        return mangaDetailsParse(client.get(baseUrl + mangaUrl, Fetch.DOCUMENT).asJsoup(), SManga.create())
             .apply { this.url = mangaUrl }
     }
 
@@ -55,13 +55,13 @@ abstract class MangaKuro : KeiSource() {
             .addQueryParameter(param, value)
             .build()
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("div.story_item").mapNotNull { element ->
             val anchor = element.selectFirst("div.mg_name a") ?: return@mapNotNull null
             SManga.create().apply {
                 setUrlWithoutDomain(anchor.absUrl("href"))
                 title = anchor.text()
-                thumbnail_url = element.selectFirst("img")?.absUrl("src")
+                thumbnailUrl = element.selectFirst("img")?.absUrl("src")
             }
         }
         val hasNextPage = document.selectFirst("a[title='Last Page']") != null
@@ -71,13 +71,13 @@ abstract class MangaKuro : KeiSource() {
 
     // =========================== Manga Details ============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         return SMangaUpdate(
             manga = mangaDetailsParse(document, manga),
@@ -90,18 +90,18 @@ abstract class MangaKuro : KeiSource() {
         author = document.select("div:has(.lnr-user) + .info_value a[href*='/authors/']")
             .joinedTexts { it != "未詳" && it != "不明" }
         status = parseStatus(document.selectFirst("div:has(.lnr-leaf) + .info_value")?.text())
-        genre = document.select("div.detail_listInfo a.genres-el").joinedTexts()
+        genres = document.select("div.detail_listInfo a.genres-el").eachText().distinct()
         description = document.selectFirst(".detail_reviewContent")?.text()
-        thumbnail_url = document.selectFirst(".detail_avatar img")?.absUrl("src") ?: thumbnail_url
+        thumbnailUrl = document.selectFirst(".detail_avatar img")?.absUrl("src") ?: thumbnailUrl
     }
 
-    private fun parseStatus(status: String?): Int = when {
-        status == null -> SManga.UNKNOWN
-        status.contains("進行中") -> SManga.ONGOING
-        status.contains("完了") -> SManga.COMPLETED
-        status.contains("保留") -> SManga.ON_HIATUS
-        status.contains("キャンセル") -> SManga.CANCELLED
-        else -> SManga.UNKNOWN
+    private fun parseStatus(status: String?): SManga.Status = when {
+        status == null -> SManga.Status.UNKNOWN
+        status.contains("進行中") -> SManga.Status.ONGOING
+        status.contains("完了") -> SManga.Status.COMPLETED
+        status.contains("保留") -> SManga.Status.ON_HIATUS
+        status.contains("キャンセル") -> SManga.Status.CANCELLED
+        else -> SManga.Status.UNKNOWN
     }
 
     // ============================== Chapters ==============================
@@ -113,7 +113,7 @@ abstract class MangaKuro : KeiSource() {
             setUrlWithoutDomain(anchor.absUrl("href"))
             name = anchor.text().removePrefix("#").trim()
 
-            date_upload = parseDate(element.selectFirst("p.chapter_info:nth-of-type(2)")?.text())
+            dateUpload = parseDate(element.selectFirst("p.chapter_info:nth-of-type(2)")?.text())
         }
     }
 
@@ -121,7 +121,7 @@ abstract class MangaKuro : KeiSource() {
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val chapterUrl = getChapterUrl(chapter)
-        val document = client.get(chapterUrl).asJsoup()
+        val document = client.get(chapterUrl, Fetch.DOCUMENT).asJsoup()
 
         val chapterId = document.select("script:containsData(CHAPTER_ID)")
             .firstNotNullOfOrNull { chapterIdRegex.find(it.data())?.groupValues?.get(1) }
@@ -132,7 +132,7 @@ abstract class MangaKuro : KeiSource() {
             .set("Referer", chapterUrl)
             .build()
 
-        return client.get("$baseUrl/ajax/image/list/chap/$chapterId", pageHeaders)
+        return client.get("$baseUrl/ajax/image/list/chap/$chapterId", pageHeaders, Fetch.XHR)
             .parseAs<PageListResponseDto>()
             .toPageList(chapterUrl)
     }

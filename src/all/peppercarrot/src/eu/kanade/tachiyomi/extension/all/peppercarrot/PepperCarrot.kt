@@ -3,15 +3,16 @@ package eu.kanade.tachiyomi.extension.all.peppercarrot
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
 import keiyoushi.network.DEFAULT_CACHE_CONTROL
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.tryParseDate
@@ -37,7 +38,7 @@ abstract class PepperCarrot :
 
     // ============================== Popular ==============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         updateLangData(client, headers, preferences, baseUrl)
         val lang = preferences.lang.ifEmpty {
             throw Exception("Please select language in the filter")
@@ -51,14 +52,14 @@ abstract class PepperCarrot :
 
     // ============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     // ============================== Search ===============================
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         if (query.isNotEmpty()) throw Exception("No search")
         preferences.saveFrom(filters)
-        return getPopularManga(page)
+        return getPopularMangaList(page)
     }
 
     // ============================== Details ==============================
@@ -75,7 +76,7 @@ abstract class PepperCarrot :
         }
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -116,7 +117,7 @@ abstract class PepperCarrot :
             val seconds = System.currentTimeMillis() / 1000 - lastUpdated
             CacheControl.Builder().maxStale(seconds.toInt(), TimeUnit.SECONDS).build()
         }
-        val response = client.get(listUrl, cache)
+        val response = client.get(listUrl, Fetch.DOCUMENT, cache)
 
         if (response.request.url.pathSegments[0] == "0_sources") return parseArtwork(response)
 
@@ -135,10 +136,10 @@ abstract class PepperCarrot :
                         else -> substringBeforeLast('(').trimEnd()
                     }
                 }
-                date_upload = it.selectFirst(Evaluator.Tag("figcaption"))?.text()?.let { text ->
+                dateUpload = it.selectFirst(Evaluator.Tag("figcaption"))?.text()?.let { text ->
                     dateRegex.find(text)?.value?.let { date -> dateFormat.tryParseDate(date, ZoneOffset.UTC) }
                 } ?: 0L
-                chapter_number = number.toFloat()
+                chapterNumber = number.toFloat()
             }
         }
     }
@@ -151,7 +152,7 @@ abstract class PepperCarrot :
             return listOf(Page(0, imageUrl = baseUrl + url))
         }
 
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val urls =
             document.select(".webcomic-page img").map { it.attr("src") } +
                 document.select(".mft-cv-image").map { it.attr("src") }
@@ -170,10 +171,10 @@ abstract class PepperCarrot :
         }
     }
 
-    override fun imageRequest(page: Page): Request {
+    override fun getImageRequest(page: Page): Request {
         val url = page.imageUrl!!
         val newUrl = if (preferences.isHiRes) url.replace("/low-res/", "/hi-res/") else url
-        return super.imageRequest(page).newBuilder().url(newUrl).build()
+        return super.getImageRequest(page).newBuilder().url(newUrl).build()
     }
 
     // ============================== Filters ==============================
@@ -195,8 +196,8 @@ abstract class PepperCarrot :
             else -> key.replaceFirstChar { it.uppercase() }
         }
         author = AUTHOR
-        status = SManga.ONGOING
-        thumbnail_url = "$baseUrl/0_sources/0ther/press/low-res/2015-10-12_logo_by-David-Revoy.jpg"
+        status = SManga.Status.ONGOING
+        thumbnailUrl = "$baseUrl/0_sources/0ther/press/low-res/2015-10-12_logo_by-David-Revoy.jpg"
         initialized = true
     }
 
@@ -207,8 +208,8 @@ abstract class PepperCarrot :
         description = this@toSManga.run {
             "Language: $name\nTranslators: $translators"
         }
-        status = SManga.ONGOING
-        thumbnail_url =
+        status = SManga.Status.ONGOING
+        thumbnailUrl =
             "$baseUrl/0_sources/0ther/artworks/low-res/2016-02-24_vertical-cover_remake_by-David-Revoy.jpg"
         initialized = true
     }
@@ -219,8 +220,8 @@ abstract class PepperCarrot :
         author = AUTHOR
         description =
             "A webcomic series featuring short stories set in the enchanting world of Pepper&Carrot. With its playful humor and whimsical tales, this collection of gag strips is perfect for audiences of all ages."
-        status = SManga.ONGOING
-        thumbnail_url = "$baseUrl/0_sources/0ther/artworks/low-res/2018-11-22_vertical-cover-book-three_by-David-Revoy.jpg"
+        status = SManga.Status.ONGOING
+        thumbnailUrl = "$baseUrl/0_sources/0ther/artworks/low-res/2018-11-22_vertical-cover-book-three_by-David-Revoy.jpg"
         initialized = true
     }
 
@@ -250,8 +251,8 @@ abstract class PepperCarrot :
             SChapter.create().apply {
                 url = baseDir + filename
                 name = fileNormalized
-                date_upload = date
-                chapter_number = -2f
+                dateUpload = date
+                chapterNumber = -2f
             }
         }
     }

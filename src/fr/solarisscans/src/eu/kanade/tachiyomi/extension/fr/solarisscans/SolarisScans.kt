@@ -5,15 +5,16 @@ import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
@@ -31,7 +32,6 @@ import org.jsoup.nodes.Element
 abstract class SolarisScans :
     KeiSource(),
     ConfigurableSource {
-
     private val preferences by getPreferencesLazy()
 
     private val hidePremium: Boolean
@@ -50,9 +50,9 @@ abstract class SolarisScans :
         }.also(screen::addPreference)
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = catalog(page, query = "", sort = "popular")
+    override suspend fun getPopularMangaList(page: Int): MangasPage = catalog(page, query = "", sort = "popular")
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = catalog(page, query = "", sort = "recent")
+    override suspend fun getLatestMangaList(page: Int): MangasPage = catalog(page, query = "", sort = "recent")
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val sort = filters.firstInstanceOrNull<SortFilter>()?.toUriPart() ?: "popular"
@@ -80,7 +80,7 @@ abstract class SolarisScans :
             }
         }.build()
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
 
         val mangas = document.select("article.solaris-catalog-card").mapNotNull { element ->
             val titleElement = element.selectFirst("h2 a") ?: return@mapNotNull null
@@ -89,7 +89,7 @@ abstract class SolarisScans :
             SManga.create().apply {
                 this.title = title
                 setUrlWithoutDomain(href)
-                thumbnail_url = imageUrl(element.selectFirst(".solaris-catalog-card__cover img"))
+                thumbnailUrl = imageUrl(element.selectFirst(".solaris-catalog-card__cover img"))
             }
         }
 
@@ -111,17 +111,17 @@ abstract class SolarisScans :
         val mangaUrl = "/manga/$slug/"
         val manga = SManga.create().apply { this.url = mangaUrl }
         return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false)
-            .manga
+            .manga()
             .apply { this.url = mangaUrl }
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val updatedManga = if (fetchDetails) parseDetails(document, manga.url) else manga
         // Extra chapter pages live behind ?chapters_page=N, so only fetch them when asked.
         val updatedChapters = if (fetchChapters) {
@@ -140,7 +140,7 @@ abstract class SolarisScans :
         }
         title = document.selectFirst("section.sz-ri-info-card h1")?.text()
             ?: error("Manga title not found: ${document.location()}")
-        thumbnail_url = imageUrl(document.selectFirst(".sz-ri-cover img"))
+        thumbnailUrl = imageUrl(document.selectFirst(".sz-ri-cover img"))
         description = document.selectFirst("[data-hero-synopsis-full]")?.textOrNull()
             ?: document.selectFirst("[data-hero-synopsis-short]")?.textOrNull()
 
@@ -154,20 +154,20 @@ abstract class SolarisScans :
             }?.selectFirst("strong")?.textOrNull()
         }
         status = sideValue("Statut").toStatus()
-        genre = buildList {
+        genres = buildList {
             addAll(document.select(".sz-ri-main-genres span").eachText())
             sideValue("Type")?.takeIf { it.isNotBlank() }?.let(::add)
-        }.distinctBy { it.lowercase() }.joinToString().ifBlank { null }
+        }.distinctBy { it.lowercase() }
     }
 
-    private fun String?.toStatus(): Int {
+    private fun String?.toStatus(): SManga.Status {
         val value = this?.lowercase().orEmpty()
         return when {
-            "en cours" in value -> SManga.ONGOING
-            "termin" in value || "achev" in value -> SManga.COMPLETED
-            "pause" in value -> SManga.ON_HIATUS
-            "abandon" in value || "annul" in value -> SManga.CANCELLED
-            else -> SManga.UNKNOWN
+            "en cours" in value -> SManga.Status.ONGOING
+            "termin" in value || "achev" in value -> SManga.Status.COMPLETED
+            "pause" in value -> SManga.Status.ON_HIATUS
+            "abandon" in value || "annul" in value -> SManga.Status.CANCELLED
+            else -> SManga.Status.UNKNOWN
         }
     }
 
@@ -196,7 +196,7 @@ abstract class SolarisScans :
         for (page in 2..totalPages.coerceAtMost(MAX_CHAPTER_PAGES)) {
             val url = base.newBuilder().setQueryParameter("chapters_page", page.toString()).build()
             val document = try {
-                client.get(url).asJsoup()
+                client.get(url, Fetch.DOCUMENT).asJsoup()
             } catch (e: HttpException) {
                 if (e.message?.contains("404") == true) {
                     break
@@ -228,8 +228,8 @@ abstract class SolarisScans :
                     }
                     append(baseName)
                 }
-                number.toFloatOrNull()?.let { chapter_number = it }
-                date_upload = element.attr("data-recent").toLongOrNull()?.times(1000L) ?: 0L
+                number.toFloatOrNull()?.let { chapterNumber = it }
+                dateUpload = element.attr("data-recent").toLongOrNull()?.times(1000L) ?: 0L
             }
             chapter to isPremium
         }
@@ -237,7 +237,7 @@ abstract class SolarisScans :
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val chapterUrl = getChapterUrl(chapter)
-        val document = client.get(chapterUrl).asJsoup()
+        val document = client.get(chapterUrl, Fetch.DOCUMENT).asJsoup()
 
         val script = document.selectFirst("script#chapter_preloaded_images")?.data().orEmpty()
         val imageUrls = PRELOADED_IMAGE_REGEX.findAll(script).mapNotNull { match ->
@@ -274,7 +274,7 @@ abstract class SolarisScans :
         return emptyList()
     }
 
-    override fun imageRequest(page: Page): Request = super.imageRequest(page).newBuilder()
+    override fun getImageRequest(page: Page): Request = super.getImageRequest(page).newBuilder()
         .header("Referer", page.url)
         .build()
 

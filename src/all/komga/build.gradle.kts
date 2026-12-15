@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "Komga"
-    versionCode = 74
+    versionCode = 77
     contentWarning = ContentWarning.SAFE
-    libVersion = "1.6"
 
     source {
         name = "Komga"

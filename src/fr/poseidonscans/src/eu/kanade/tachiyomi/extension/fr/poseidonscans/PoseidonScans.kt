@@ -5,25 +5,23 @@ import androidx.preference.CheckBoxPreference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.extractNextJs
 import keiyoushi.utils.extractNextJsRsc
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import okhttp3.CacheControl
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
 import java.net.URLDecoder
 import java.time.Instant
 import java.time.ZoneId
@@ -53,14 +51,14 @@ abstract class PoseidonScans :
 
     // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val apiResponse = client.get("$baseUrl/api/manga/lastchapters?limit=16&page=$page").parseAs<LatestApiResponse>()
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        val apiResponse = client.get("$baseUrl/api/manga/lastchapters?limit=16&page=$page", Fetch.XHR).parseAs<LatestApiResponse>()
 
         val mangas = apiResponse.data.map { apiManga ->
             SManga.create().apply {
                 title = apiManga.title
                 url = "/serie/${apiManga.slug}"
-                thumbnail_url = apiManga.slug.toApiCoverUrl() + ".webp"
+                thumbnailUrl = apiManga.slug.toApiCoverUrl() + ".webp"
             }
         }
         val hasNextPage = mangas.size == 16
@@ -69,14 +67,14 @@ abstract class PoseidonScans :
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val mangaDtos = client.get(baseUrl, rscHeaders).extractNextJs<List<PopularMangaData>>() ?: throw Exception("Cant scape data from Next.js")
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val mangaDtos = client.get(baseUrl, rscHeaders, Fetch.XHR).extractNextJs<List<PopularMangaData>>() ?: throw Exception("Cant scape data from Next.js")
 
         val mangas = mangaDtos.map { mangaDto ->
             SManga.create().apply {
                 title = mangaDto.title
                 url = "/serie/${mangaDto.slug}"
-                thumbnail_url = mangaDto.slug.toApiCoverUrl() + ".webp"
+                thumbnailUrl = mangaDto.slug.toApiCoverUrl() + ".webp"
             }
         }
         return MangasPage(mangas, false)
@@ -84,29 +82,27 @@ abstract class PoseidonScans :
 
     // =========================== Manga Details ============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val details = if (fetchDetails) async { fetchDetails(manga) } else null
-        val chapterList = if (fetchChapters) async { fetchChapterList(manga) } else null
-
-        SMangaUpdate(details?.await() ?: manga, chapterList?.await() ?: chapters)
-    }
+    ): SMangaUpdate = SMangaUpdate(
+        manga = { if (fetchDetails) fetchDetails(manga) else manga },
+        chapters = { if (fetchChapters) fetchChapterList(manga) else chapters },
+    )
 
     private suspend fun fetchDetails(manga: SManga): SManga {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val mangaDto = document.extractNextJs<MangaDetailsData>() ?: throw Exception("Cant scape data from Next.js")
 
         return SManga.create().apply {
             title = mangaDto.title
-            thumbnail_url = "$baseUrl/api/covers/${mangaDto.slug}.webp"
+            thumbnailUrl = "$baseUrl/api/covers/${mangaDto.slug}.webp"
             author = mangaDto.author
             artist = mangaDto.artist
 
-            genre = mangaDto.categories.mapNotNull { it.name.trim().takeIf { name -> name.isNotBlank() } }.joinToString {
+            genres = mangaDto.categories.mapNotNull { it.name.trim().takeIf { name -> name.isNotBlank() } }.map {
                 it.replaceFirstChar { char -> char.titlecase(Locale.FRENCH) }
             }
 
@@ -118,25 +114,25 @@ abstract class PoseidonScans :
         }
     }
 
-    private fun parseStatus(statusString: String?): Int = when (statusString?.trim()?.lowercase(Locale.FRENCH)) {
-        "en cours" -> SManga.ONGOING
-        "terminé" -> SManga.COMPLETED
-        "en pause", "hiatus" -> SManga.ON_HIATUS
-        "annulé", "abandonné" -> SManga.CANCELLED
-        else -> SManga.UNKNOWN
+    private fun parseStatus(statusString: String?): SManga.Status = when (statusString?.trim()?.lowercase(Locale.FRENCH)) {
+        "en cours" -> SManga.Status.ONGOING
+        "terminé" -> SManga.Status.COMPLETED
+        "en pause", "hiatus" -> SManga.Status.ON_HIATUS
+        "annulé", "abandonné" -> SManga.Status.CANCELLED
+        else -> SManga.Status.UNKNOWN
     }
 
     // ============================== Chapters ==============================
 
     private suspend fun fetchChapterList(manga: SManga): List<SChapter> {
         val url = getMangaUrl(manga).toHttpUrl()
-        val rscBody = client.get(url, rscHeaders).use { it.body.string() }
+        val rscBody = client.get(url, rscHeaders, Fetch.XHR).use { it.body.string() }
         val chapters = chapterListRsc(rscBody)
         if (chapters.isNotEmpty()) return chapters
 
         // RSC data can be partial on first load; retry with cache-busting
         val retryUrl = url.newBuilder().addQueryParameter("_", System.currentTimeMillis().toString()).build()
-        val retryBody = client.get(retryUrl, rscHeaders, CacheControl.Builder().noCache().build(), ensureSuccess = false)
+        val retryBody = client.get(retryUrl, rscHeaders, Fetch.XHR, CacheControl.Builder().noCache().build(), ensureSuccess = false)
             .use { it.body.string() }
         return chapterListRsc(retryBody)
     }
@@ -187,10 +183,10 @@ abstract class PoseidonScans :
                 setUrlWithoutDomain(
                     "/serie/${mangaPageDto.manga.slug}/chapter/$chapterNumberString",
                 )
-                date_upload = ch.createdAt.toEpochMilliseconds()
-                chapter_number = ch.number
+                dateUpload = ch.createdAt.toEpochMilliseconds()
+                chapterNumber = ch.number
             }
-        }.sortedByDescending { it.chapter_number }
+        }.sortedByDescending { it.chapterNumber }
     }
 
     fun formatTimestamp(timestamp: Long): String = DateTimeFormatter.ofPattern("dd MMMM HH:mm", Locale.getDefault())
@@ -199,7 +195,7 @@ abstract class PoseidonScans :
     // =============================== Pages ================================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val pageDataDto = client.get(getChapterUrl(chapter), rscHeaders).extractNextJs<PageData>() ?: throw Exception("Cant scape data from Next.js")
+        val pageDataDto = client.get(getChapterUrl(chapter), rscHeaders, Fetch.XHR).extractNextJs<PageData>() ?: throw Exception("Cant scape data from Next.js")
         if (pageDataDto.currentChapter.isLocked) {
             if (pageDataDto.sessionStatus == "unauthenticated") {
                 throw Exception("This chapter is premium. Please connect via the WebView to view.")
@@ -216,10 +212,6 @@ abstract class PoseidonScans :
         }.sortedBy { it.index }
     }
 
-    override fun imageRequest(page: Page): Request = super.imageRequest(page).newBuilder()
-        .header("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
-        .build()
-
     // =============================== Search ===============================
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -233,7 +225,7 @@ abstract class PoseidonScans :
             }
         }.build()
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
 
         val mangas = document.select("div.grid a.block.group").map { element ->
             val url = element.attr("href")
@@ -246,7 +238,7 @@ abstract class PoseidonScans :
             SManga.create().apply {
                 this.setUrlWithoutDomain(url)
                 this.title = title
-                this.thumbnail_url = thumbnailUrlPath?.takeIf { it.isNotBlank() }?.toApiCoverUrl()
+                this.thumbnailUrl = thumbnailUrlPath?.takeIf { it.isNotBlank() }?.toApiCoverUrl()
             }
         }
 

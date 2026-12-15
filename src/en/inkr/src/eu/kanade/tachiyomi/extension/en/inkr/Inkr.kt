@@ -4,14 +4,15 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.booleanOrNull
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
@@ -33,7 +34,6 @@ import okhttp3.OkHttpClient
 abstract class Inkr :
     KeiSource(),
     ConfigurableSource {
-
     private val preferences by getPreferencesLazy()
 
     private val queryApiUrl = "https://icq-api.inkr.com/v1"
@@ -73,9 +73,9 @@ abstract class Inkr :
         chain.proceed(request)
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = browseManga(page, "", FilterList(), SortMode.Popular)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = browseManga(page, "", FilterList(), SortMode.Popular)
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = browseManga(page, "", FilterList(), SortMode.Latest)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = browseManga(page, "", FilterList(), SortMode.Latest)
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val trimmed = query.trim()
@@ -168,13 +168,14 @@ abstract class Inkr :
 
     private fun genreIdForName(name: String): String? = GENRES.firstOrNull { it.first.equals(name, ignoreCase = true) }?.second
 
-    private suspend fun filterTitleOids(request: FilteredRequest): List<String> = client.post("$queryApiUrl/title/filtered", apiHeaders, request.toJsonRequestBody())
+    private suspend fun filterTitleOids(request: FilteredRequest): List<String> = client.post("$queryApiUrl/title/filtered", apiHeaders, Fetch.XHR, request.toJsonRequestBody())
         .parseAs<FilteredResponse>()
         .data
 
     private suspend fun searchTitleOids(query: String): List<String> = client.post(
         "$queryApiUrl/title/search",
         apiHeaders,
+        Fetch.XHR,
         SearchRequest(query).toJsonRequestBody(),
     ).parseAs<SearchResponse>().data.title
 
@@ -203,75 +204,69 @@ abstract class Inkr :
             title.toSManga(
                 thumbnailUrl = title.thumbnailImage?.let { images[it]?.url },
                 authors = null,
-                genres = title.keyGenreList.mapNotNull { genres[it]?.name }.joinToString()
-                    .takeIf { it.isNotEmpty() },
+                genres = title.keyGenreList.mapNotNull { genres[it]?.name },
             )
         }
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
+    ): SMangaUpdate {
         auth.ensureLoaded()
         val showPaid = preferences.getBoolean(SHOW_PAID_PREF_KEY, false)
-        val titleDeferred = async {
-            if (!fetchDetails && !fetchChapters) return@async null
-            fetchContentMap(listOf(manga.url), TITLE_DETAIL_FIELDS)[manga.url]
-                ?.parseAs<TitleDto>()
-                ?: throw Exception("Title not found")
-        }
+        val titleDto = fetchContentMap(listOf(manga.url), TITLE_DETAIL_FIELDS)[manga.url]
+            ?.parseAs<TitleDto>()
+            ?: throw Exception("Title not found")
 
-        val detailsDeferred = async {
-            if (!fetchDetails) return@async manga
-            val title = titleDeferred.await()!!
-            val image = title.thumbnailImage?.let { fetchNamedMap(listOf(it))[it]?.url }
-            val creators = fetchNamedMap(title.titleCreators.map { it.creator }.distinct())
-            val authors = title.titleCreators
-                .mapNotNull { creators[it.creator]?.name }
-                .distinct()
-                .joinToString()
-                .takeIf { it.isNotEmpty() }
-            val genres = fetchNamedMap(title.keyGenreList)
-            title.toSManga(
-                thumbnailUrl = image,
-                authors = authors,
-                genres = title.keyGenreList.mapNotNull { genres[it]?.name }.joinToString()
-                    .takeIf { it.isNotEmpty() },
-            )
-        }
-
-        val chaptersDeferred = async {
-            if (!fetchChapters) return@async chapters
-            val title = titleDeferred.await()!!
-            if (title.chapterList.isEmpty()) return@async emptyList()
-
-            val chapterMap = coroutineScope {
-                title.chapterList.chunked(BATCH_SIZE).map { chunk ->
-                    async {
-                        fetchContentMap(chunk, CHAPTER_FIELDS).mapValues { (_, element) ->
-                            element.parseAs<ChapterDto>()
-                        }
-                    }
-                }.awaitAll()
-            }.flatMap { it.entries }.associate { it.key to it.value }
-
-            val isSubscriber = auth.isSubscriber
-            title.chapterList.mapNotNull { oid ->
-                val chapter = chapterMap[oid] ?: return@mapNotNull null
-                val accessible = chapter.isAccessible(isSubscriber)
-                if (!accessible && !showPaid) return@mapNotNull null
-                chapter.toSChapter(
-                    titleOid = title.oid,
-                    showPaidMarker = showPaid,
-                    isSubscriber = isSubscriber,
+        return SMangaUpdate(
+            manga = details@{
+                if (!fetchDetails) return@details manga
+                val title = titleDto
+                val image = title.thumbnailImage?.let { fetchNamedMap(listOf(it))[it]?.url }
+                val creators = fetchNamedMap(title.titleCreators.map { it.creator }.distinct())
+                val authors = title.titleCreators
+                    .mapNotNull { creators[it.creator]?.name }
+                    .distinct()
+                    .joinToString()
+                    .takeIf { it.isNotEmpty() }
+                val genres = fetchNamedMap(title.keyGenreList)
+                title.toSManga(
+                    thumbnailUrl = image,
+                    authors = authors,
+                    genres = title.keyGenreList.mapNotNull { genres[it]?.name },
                 )
-            }.sortedByDescending { it.chapter_number }
-        }
+            },
+            chapters = chapterList@{
+                if (!fetchChapters) return@chapterList chapters
+                val title = titleDto
+                if (title.chapterList.isEmpty()) return@chapterList emptyList()
 
-        SMangaUpdate(detailsDeferred.await(), chaptersDeferred.await())
+                val chapterMap = coroutineScope {
+                    title.chapterList.chunked(BATCH_SIZE).map { chunk ->
+                        async {
+                            fetchContentMap(chunk, CHAPTER_FIELDS).mapValues { (_, element) ->
+                                element.parseAs<ChapterDto>()
+                            }
+                        }
+                    }.awaitAll()
+                }.flatMap { it.entries }.associate { it.key to it.value }
+
+                val isSubscriber = auth.isSubscriber
+                title.chapterList.mapNotNull { oid ->
+                    val chapter = chapterMap[oid] ?: return@mapNotNull null
+                    val accessible = chapter.isAccessible(isSubscriber)
+                    if (!accessible && !showPaid) return@mapNotNull null
+                    chapter.toSChapter(
+                        titleOid = title.oid,
+                        showPaidMarker = showPaid,
+                        isSubscriber = isSubscriber,
+                    )
+                }.sortedByDescending { it.chapterNumber }
+            },
+        )
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
@@ -345,8 +340,7 @@ abstract class Inkr :
         return title.toSManga(
             thumbnailUrl = image,
             authors = authors,
-            genres = title.keyGenreList.mapNotNull { genres[it]?.name }.joinToString()
-                .takeIf { it.isNotEmpty() },
+            genres = title.keyGenreList.mapNotNull { genres[it]?.name },
         ).apply { initialized = true }
     }
 
@@ -396,7 +390,7 @@ abstract class Inkr :
             ),
         ).toJsonRequestBody()
 
-        return client.post("$contentApiUrl/content_json/batch", apiHeaders, body)
+        return client.post("$contentApiUrl/content_json/batch", apiHeaders, Fetch.XHR, body)
             .parseAs<ContentMapResponse>()
             .data
     }

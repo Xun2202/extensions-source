@@ -5,15 +5,16 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.GraphQLErrorInterceptor
 import keiyoushi.utils.aesCbc
 import keiyoushi.utils.decodeHex
@@ -25,8 +26,8 @@ import keiyoushi.utils.stringOrNull
 import keiyoushi.utils.toJsonRequestBody
 import keiyoushi.utils.toJsonString
 import keiyoushi.zip.Entry
-import keiyoushi.zip.coroutines.readZipEntry
-import keiyoushi.zip.coroutines.zipDirectory
+import keiyoushi.zip.readZipEntry
+import keiyoushi.zip.zipDirectory
 import okhttp3.CacheControl.Companion.FORCE_NETWORK
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -60,10 +61,11 @@ abstract class MangaSaison :
         }
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val limit = page * pageLimit
         val result = client.post(
             apiUrl,
+            Fetch.XHR,
             graphQLBody(
                 query = POPULAR_QUERY,
                 operationName = "storeLatestWeeklySalesRankings",
@@ -76,9 +78,10 @@ abstract class MangaSaison :
         return MangasPage(mangas, hasNextPage)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val result = client.post(
             apiUrl,
+            Fetch.XHR,
             graphQLBody(
                 query = LATEST_QUERY,
                 operationName = "newArrivalContents",
@@ -109,7 +112,7 @@ abstract class MangaSaison :
                 "longDescription",
             ),
         ).toJsonRequestBody()
-        val result = client.post(algoliaUrl, algoliaHeaders, body).parseAs<SearchResponse>()
+        val result = client.post(algoliaUrl, algoliaHeaders, Fetch.XHR, body).parseAs<SearchResponse>()
         val mangas = result.hits.map(Hit::toSManga)
         val hasNextPage = result.hasNextPage()
         return MangasPage(mangas, hasNextPage)
@@ -117,7 +120,7 @@ abstract class MangaSaison :
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/titles/${manga.url}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -126,6 +129,7 @@ abstract class MangaSaison :
         val hideLocked = preferences.getBoolean(HIDE_LOCKED_PREF_KEY, false)
         val result = client.post(
             apiUrl,
+            Fetch.XHR,
             graphQLBody(
                 query = DETAILS_QUERY,
                 operationName = "bookTitleDetail",
@@ -149,14 +153,14 @@ abstract class MangaSaison :
             .addQueryParameter("distributionId", distributionId)
             .build()
 
-        val content = client.get(contentUrl, cacheControl = FORCE_NETWORK).parseAs<ViewerResponse>()
+        val content = client.get(contentUrl, Fetch.XHR, cacheControl = FORCE_NETWORK).parseAs<ViewerResponse>()
         val accessUrl = "$viewerUrl/access-provider".toHttpUrl().newBuilder()
             .apply { if (content.contentType != "main") addPathSegment(content.contentType) }
             .addQueryParameter("contentId", content.contentId)
             .addQueryParameter("distributionId", distributionId)
             .build()
 
-        val access = client.get(accessUrl, cacheControl = FORCE_NETWORK).parseAs<AccessResponse>()
+        val access = client.get(accessUrl, Fetch.XHR, cacheControl = FORCE_NETWORK).parseAs<AccessResponse>()
         val zipUrl = access.url
         val entries = client.zipDirectory(zipUrl).entries.associateBy(Entry::name)
         val spine = client.readZipEntry(zipUrl, entries.getValue("META-INF/package.json")).buffer().parseAs<MdPackage>().spine

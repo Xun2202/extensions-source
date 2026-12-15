@@ -2,14 +2,15 @@ package eu.kanade.tachiyomi.extension.tr.sleptmanga
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.extractNextJs
 import keiyoushi.utils.firstInstanceOrNull
@@ -26,11 +27,11 @@ abstract class SleptManga : KeiSource() {
 
     // ============================== Popular ==============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getMangaList("$baseUrl/browse?sort=popular&page=$page")
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getMangaList("$baseUrl/browse?sort=popular&page=$page")
 
     // ============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getMangaList("$baseUrl/browse?sort=latest&page=$page")
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getMangaList("$baseUrl/browse?sort=latest&page=$page")
 
     // ============================== Search ===============================
 
@@ -68,7 +69,7 @@ abstract class SleptManga : KeiSource() {
         val manga = SManga.create().apply {
             setUrlWithoutDomain("/$type/$slug")
         }
-        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
     }
 
     // ============================== Details & Chapters ===================
@@ -78,13 +79,13 @@ abstract class SleptManga : KeiSource() {
             .add("rsc", "1")
             .build()
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val series = client.get(getMangaUrl(manga), rscHeaders)
+        val series = client.get(getMangaUrl(manga), rscHeaders, Fetch.XHR)
             .extractNextJs<SeriesDto>()
             ?: throw Exception("Manga detayları bulunamadı")
 
@@ -111,7 +112,7 @@ abstract class SleptManga : KeiSource() {
         val chapterNumber = segments.last()
         val url = "$baseUrl/api/chapters/$slug/$chapterNumber/images"
 
-        val response = client.get(url, apiHeaders)
+        val response = client.get(url, apiHeaders, Fetch.XHR)
         val data = response.parseAs<ChapterDataDto>()
         return data.toPageList(baseUrl)
     }
@@ -129,7 +130,7 @@ abstract class SleptManga : KeiSource() {
     // ============================== Helpers ==============================
 
     private suspend fun getMangaList(url: String): MangasPage {
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         val elements = document.select("div.group:has(h3 a)")
         val mangas = parseMangaElements(elements)
 
@@ -150,7 +151,7 @@ abstract class SleptManga : KeiSource() {
         SManga.create().apply {
             setUrlWithoutDomain(href)
             this.title = title
-            thumbnail_url = element.selectFirst("img")?.absUrl("src")
+            thumbnailUrl = element.selectFirst("img")?.absUrl("src")
         }
     }
 

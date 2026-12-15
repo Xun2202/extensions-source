@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.es.skymangas
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.stringOrNull
 import keiyoushi.utils.toJsonElement
@@ -41,9 +42,9 @@ abstract class SkyMangas : KeiSource() {
             it.host == API_ROOT.host && it.encodedPath.startsWith("/api/v1/") && !it.encodedPath.startsWith("/api/v1/images/")
         }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter(), AvailabilityFilter()))
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter(), AvailabilityFilter()))
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter(SortFilter.UPDATED), AvailabilityFilter()))
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter(SortFilter.UPDATED), AvailabilityFilter()))
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val url = apiUrl("manhuas", "search").apply {
@@ -76,35 +77,35 @@ abstract class SkyMangas : KeiSource() {
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/manhua/${manga.url}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
+    ): SMangaUpdate {
         val storedId = manga.memo[MEMO_ID]?.stringOrNull
-        val details = async { if (fetchDetails || storedId == null) fetchDetails(manga.url) else null }
-        val chapterList = async {
-            if (fetchChapters) fetchChapters(storedId ?: details.await()!!.id, manga.url) else chapters
-        }
-        SMangaUpdate(details.await()?.toSManga() ?: manga, chapterList.await())
+        val resolved = if (fetchChapters && storedId == null) fetchDetails(manga.url) else null
+        return SMangaUpdate(
+            manga = { (resolved ?: if (fetchDetails) fetchDetails(manga.url) else null)?.toSManga() ?: manga },
+            chapters = { if (fetchChapters) fetchChapters(storedId ?: resolved!!.id, manga.url) else chapters },
+        )
     }
 
-    override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> {
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> {
         val url = apiUrl("manhuas", manga.url, "similar").addQueryParameter("limit", "8").build()
-        return client.get(url).parseAs<ApiResponse<List<MangaItem>>>().data.map { it.toSManga() }
+        return client.get(url, Fetch.XHR).parseAs<ApiResponse<List<MangaItem>>>().data.map { it.toSManga() }
     }
 
     override fun getChapterUrl(chapter: SChapter): String = "$baseUrl/leer/${chapter.url}"
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val (slug, number) = chapter.url.split('/', limit = 2)
-        return client.get(apiUrl("chapters", slug, number).build())
+        return client.get(apiUrl("chapters", slug, number).build(), Fetch.XHR)
             .parseAs<ApiResponse<ChapterPages>>().data.pages
             .mapIndexed { index, page -> Page(index, imageUrl = imageUrl(page.imageUrl)) }
     }
 
-    override suspend fun fetchFilterData(): JsonElement = client.get(apiUrl("manhuas", "filters").build())
+    override suspend fun fetchFilterData(): JsonElement = client.get(apiUrl("manhuas", "filters").build(), Fetch.XHR)
         .parseAs<ApiResponse<FilterData>>().data
         .toJsonElement()
 
@@ -132,11 +133,11 @@ abstract class SkyMangas : KeiSource() {
     private suspend fun fetchMangaList(url: HttpUrl.Builder, page: Int): MangasPage {
         url.addQueryParameter("page", page.toString())
         url.addQueryParameter("perPage", "24")
-        val response = client.get(url.build()).parseAs<PagedResponse<MangaItem>>()
+        val response = client.get(url.build(), Fetch.XHR).parseAs<PagedResponse<MangaItem>>()
         return MangasPage(response.data.map { it.toSManga() }, response.meta.page < response.meta.totalPages)
     }
 
-    private suspend fun fetchDetails(slug: String): MangaDetails = client.get(apiUrl("manhuas", slug).build())
+    private suspend fun fetchDetails(slug: String): MangaDetails = client.get(apiUrl("manhuas", slug).build(), Fetch.XHR)
         .parseAs<ApiResponse<MangaDetails>>().data
 
     private suspend fun fetchChapters(id: String, slug: String): List<SChapter> = coroutineScope {
@@ -151,7 +152,7 @@ abstract class SkyMangas : KeiSource() {
             .addQueryParameter("perPage", "100")
             .addQueryParameter("sort", "desc")
             .build()
-        return client.get(url).parseAs()
+        return client.get(url, Fetch.XHR).parseAs()
     }
 
     // The apps keep cached page urls, so a refused token is reissued from its release

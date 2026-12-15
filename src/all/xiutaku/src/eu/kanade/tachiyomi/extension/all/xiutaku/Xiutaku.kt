@@ -1,20 +1,18 @@
 package eu.kanade.tachiyomi.extension.all.xiutaku
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
-import keiyoushi.lib.randomua.UserAgentType
-import keiyoushi.lib.randomua.setRandomUserAgent
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.tryParseDateTime
-import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -31,10 +29,8 @@ abstract class Xiutaku : KeiSource() {
 
     override fun OkHttpClient.Builder.configureClient() = rateLimit(10, 1.seconds) { it.host == baseUrlHost }
 
-    override fun Headers.Builder.configureHeaders() = setRandomUserAgent(UserAgentType.MOBILE)
-
     // ========================= Popular =========================
-    override suspend fun getPopularManga(page: Int): MangasPage = parseMangasPage(client.get("$baseUrl/hot?start=${20 * (page - 1)}").asJsoup())
+    override suspend fun getPopularMangaList(page: Int): MangasPage = parseMangasPage(client.get("$baseUrl/hot?start=${20 * (page - 1)}", Fetch.DOCUMENT).asJsoup())
 
     private fun parseMangasPage(document: Document): MangasPage {
         val mangas = document.select(".blog > div").map(::mangaFromElement)
@@ -43,7 +39,7 @@ abstract class Xiutaku : KeiSource() {
     }
 
     // ========================= Latest =========================
-    override suspend fun getLatestUpdates(page: Int): MangasPage = parseMangasPage(client.get("$baseUrl/?start=${20 * (page - 1)}").asJsoup())
+    override suspend fun getLatestMangaList(page: Int): MangasPage = parseMangasPage(client.get("$baseUrl/?start=${20 * (page - 1)}", Fetch.DOCUMENT).asJsoup())
 
     // ========================= Search =========================
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -52,13 +48,13 @@ abstract class Xiutaku : KeiSource() {
             addQueryParameter("start", (20 * (page - 1)).toString())
         }.build()
 
-        return parseMangasPage(client.get(url).asJsoup())
+        return parseMangasPage(client.get(url, Fetch.DOCUMENT).asJsoup())
     }
 
     override suspend fun getMangasByUrl(url: HttpUrl, page: Int): MangasPage {
         if (url.host != "xiutaku.com") return MangasPage(emptyList(), false)
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
 
         if (document.selectFirst(".article-header") != null) {
             val manga = mangaDetailsParse(document).apply {
@@ -71,22 +67,22 @@ abstract class Xiutaku : KeiSource() {
     }
 
     // ========================= Details =========================
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(baseUrl + manga.url).asJsoup()
+        val document = client.get(baseUrl + manga.url, Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(mangaDetailsParse(document), chapterListParse(document))
     }
 
     private fun mangaDetailsParse(document: Document) = SManga.create().apply {
         title = document.selectFirst(".article-header")?.text() ?: throw Exception("Title is mandatory")
         description = document.selectFirst(".article-info:not(:has(small))")?.text()
-        genre = document.selectFirst(".article-tags")
-            ?.select(".tags > .tag")?.joinToString { it.text().removePrefix("#") }
-        status = SManga.COMPLETED
+        genres = document.selectFirst(".article-tags")
+            ?.select(".tags > .tag")?.map { it.text().removePrefix("#") }.orEmpty()
+        status = SManga.Status.COMPLETED
         initialized = true
     }
 
@@ -103,7 +99,7 @@ abstract class Xiutaku : KeiSource() {
             SChapter.create().apply {
                 url = "$baseUrlString?page=$page".removePrefix(baseUrl)
                 name = "Page $page"
-                date_upload = dateUpload
+                this.dateUpload = dateUpload
             }
         }
     }
@@ -112,7 +108,7 @@ abstract class Xiutaku : KeiSource() {
 
     // ========================= Pages =========================
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(baseUrl + chapter.url).asJsoup()
+        val document = client.get(baseUrl + chapter.url, Fetch.DOCUMENT).asJsoup()
         return document.select(".article-fulltext img").mapIndexed { i, imgEl ->
             Page(i, imageUrl = imgEl.attr("abs:src"))
         }
@@ -122,7 +118,7 @@ abstract class Xiutaku : KeiSource() {
     private fun mangaFromElement(element: Element) = SManga.create().apply {
         val link = element.selectFirst(".item-content .item-link") ?: throw Exception("Link is mandatory")
         title = link.text()
-        thumbnail_url = element.selectFirst("img")?.attr("abs:src")
+        thumbnailUrl = element.selectFirst("img")?.attr("abs:src")
         url = link.attr("abs:href").removePrefix(baseUrl)
     }
 

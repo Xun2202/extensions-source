@@ -7,21 +7,20 @@ import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonRequestBody
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
@@ -63,8 +62,13 @@ abstract class CoronaEx :
 
     override fun Headers.Builder.configureHeaders() = set("X-Api-Environment-Key", API_KEY)
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        if (page == 1) cursor = null
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        if (page == 1) {
+            cursor = null
+        } else {
+            checkNotNull(cursor) { "Can't load page $page before page 1" }
+        }
+
         val url = "$apiUrl/comics".toHttpUrl().newBuilder()
             .addQueryParameter("limit", "24")
             .addQueryParameter("order", "asc")
@@ -74,10 +78,10 @@ abstract class CoronaEx :
             }
             .build()
 
-        return client.get(url).toMangasPage()
+        return client.get(url, Fetch.XHR).toMangasPage()
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         if (page == 1) cursor = null
         val url = "$apiUrl/comics".toHttpUrl().newBuilder()
             .addQueryParameter("limit", "12")
@@ -88,7 +92,7 @@ abstract class CoronaEx :
             }
             .build()
 
-        return client.get(url).toMangasPage()
+        return client.get(url, Fetch.XHR).toMangasPage()
     }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -102,7 +106,7 @@ abstract class CoronaEx :
                 }
                 .build()
 
-            return client.get(url).toMangasPage()
+            return client.get(url, Fetch.XHR).toMangasPage()
         }
 
         val filter = filters.firstInstance<GenreFilter>()
@@ -116,7 +120,7 @@ abstract class CoronaEx :
             }
             .build()
 
-        return client.get(url).toMangasPage()
+        return client.get(url, Fetch.XHR).toMangasPage()
     }
 
     private fun Response.toMangasPage(): MangasPage {
@@ -133,53 +137,49 @@ abstract class CoronaEx :
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/comics/${manga.url}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val details = async {
-            if (!fetchDetails) return@async manga
-            client.get("$apiUrl/comics/${manga.url}").parseAs<TitleDetails>().toSManga()
-        }
-
+    ): SMangaUpdate {
         val hideLocked = preferences.getBoolean(HIDE_LOCKED_PREF_KEY, false)
-        val chapterList = async {
-            if (!fetchChapters) return@async chapters
-            buildList {
-                var nextCursor: String? = null
-                do {
-                    val url = "$apiUrl/episodes".toHttpUrl().newBuilder()
-                        .addQueryParameter("comic_id", manga.url)
-                        .addQueryParameter("episode_status", "free_viewing,only_for_subscription")
-                        .addQueryParameter("limit", "100")
-                        .addQueryParameter("order", "desc")
-                        .addQueryParameter("sort", "episode_order")
-                        .apply {
-                            nextCursor?.let { addQueryParameter("after_than", it) }
-                        }
-                        .build()
+        return SMangaUpdate(
+            manga = manga@{
+                if (!fetchDetails) return@manga manga
+                client.get("$apiUrl/comics/${manga.url}", Fetch.XHR).parseAs<TitleDetails>().toSManga()
+            },
+            chapters = chapters@{
+                if (!fetchChapters) return@chapters chapters
+                buildList {
+                    var nextCursor: String? = null
+                    do {
+                        val url = "$apiUrl/episodes".toHttpUrl().newBuilder()
+                            .addQueryParameter("comic_id", manga.url)
+                            .addQueryParameter("episode_status", "free_viewing,only_for_subscription")
+                            .addQueryParameter("limit", "100")
+                            .addQueryParameter("order", "desc")
+                            .addQueryParameter("sort", "episode_order")
+                            .apply {
+                                nextCursor?.let { addQueryParameter("after_than", it) }
+                            }
+                            .build()
 
-                    val result = client.get(url).parseAs<ChapterDetails>()
-                    result.resources
-                        .filter { !hideLocked || !it.isLocked }
-                        .mapTo(this) { it.toSChapter() }
-                    nextCursor = result.nextCursor
-                } while (nextCursor != null)
-            }
-        }
-
-        SMangaUpdate(
-            details.await(),
-            chapterList.await(),
+                        val result = client.get(url, Fetch.XHR).parseAs<ChapterDetails>()
+                        result.resources
+                            .filter { !hideLocked || !it.isLocked }
+                            .mapTo(this) { it.toSChapter() }
+                        nextCursor = result.nextCursor
+                    } while (nextCursor != null)
+                }
+            },
         )
     }
 
     override fun getChapterUrl(chapter: SChapter): String = "$baseUrl/episodes/${chapter.url}"
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val result = client.get("$apiUrl/episodes/${chapter.url}/begin_reading", apiHeaders()).parseAs<ViewerResponse>()
+        val result = client.get("$apiUrl/episodes/${chapter.url}/begin_reading", apiHeaders(), Fetch.XHR).parseAs<ViewerResponse>()
         return result.pages.mapIndexed { index, page ->
             Page(index, imageUrl = page.pageImageUrl)
         }
@@ -220,7 +220,7 @@ abstract class CoronaEx :
             .build()
 
         return try {
-            client.post(url, LoginRequestBody(email, password, true).toJsonRequestBody()).parseAs<LoginResponse>()
+            client.post(url, Fetch.XHR, LoginRequestBody(email, password, true).toJsonRequestBody()).parseAs<LoginResponse>()
         } catch (_: HttpException) {
             loginFailed = true
             null
@@ -233,7 +233,7 @@ abstract class CoronaEx :
             .build()
 
         return try {
-            client.post(url, RefreshRequestBody("refresh_token", refreshToken).toJsonRequestBody()).parseAs<LoginResponse>()
+            client.post(url, Fetch.XHR, RefreshRequestBody("refresh_token", refreshToken).toJsonRequestBody()).parseAs<LoginResponse>()
         } catch (_: HttpException) {
             null
         }

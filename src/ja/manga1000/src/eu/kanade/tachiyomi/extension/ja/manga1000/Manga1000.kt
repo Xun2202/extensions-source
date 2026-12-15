@@ -2,18 +2,18 @@ package eu.kanade.tachiyomi.extension.ja.manga1000
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import kotlinx.serialization.json.JsonElement
-import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
@@ -23,10 +23,8 @@ abstract class Manga1000 : KeiSource() {
 
     override val supportsLatest = false
 
-    override fun Headers.Builder.configureHeaders(): Headers.Builder = add("Upgrade-Insecure-Requests", "1")
-
     // ============================== Popular / Homepage ===============================
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val urlBuilder = baseUrl.toHttpUrl().newBuilder()
         if (page > 1) {
             urlBuilder.addPathSegment("page")
@@ -37,14 +35,14 @@ abstract class Manga1000 : KeiSource() {
     }
 
     private suspend fun getMangaList(url: HttpUrl): MangasPage {
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
 
         val mangas = document.select("article.post.manga").mapNotNull { element ->
             val a = element.selectFirst(".entry-title a") ?: return@mapNotNull null
             SManga.create().apply {
                 title = a.text()
                 setUrlWithoutDomain(a.attr("abs:href"))
-                thumbnail_url = element.selectFirst(".featured-thumb img")?.run {
+                thumbnailUrl = element.selectFirst(".featured-thumb img")?.run {
                     attr("abs:data-src").ifEmpty { attr("abs:src") }
                 }
             }
@@ -55,7 +53,7 @@ abstract class Manga1000 : KeiSource() {
     }
 
     // =============================== Latest ===============================
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     // =============================== Search & Filters =====================
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -94,13 +92,13 @@ abstract class Manga1000 : KeiSource() {
     )
 
     // =========================== Manga Details ============================
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         return SMangaUpdate(mangaDetailsParse(document), chapterListParse(document))
     }
@@ -108,12 +106,12 @@ abstract class Manga1000 : KeiSource() {
     private fun mangaDetailsParse(document: Document): SManga = SManga.create().apply {
         title = document.selectFirst("h1.entry-title")?.text()?.substringBefore(" - ")!!
 
-        thumbnail_url = document.selectFirst(".entry-content img")?.run {
+        thumbnailUrl = document.selectFirst(".entry-content img")?.run {
             attr("abs:data-src").ifEmpty { attr("abs:src") }
         }
 
         author = document.selectFirst(".entry-content > p:contains(Author:)")?.text()?.replace("Author:", "")?.trim()
-        genre = document.select(".entry-content > p:contains(Category:) a").joinToString { it.text() }
+        genres = document.select(".entry-content > p:contains(Category:) a").map { it.text() }
 
         val descriptionElements = document.select(".entry-content > p").filter {
             val text = it.text()
@@ -132,7 +130,7 @@ abstract class Manga1000 : KeiSource() {
 
     // =============================== Pages ================================
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
 
         return document.select(".entry-content img").mapIndexedNotNull { i, img ->
             val url = img.attr("abs:data-src").ifEmpty { img.attr("abs:src") }

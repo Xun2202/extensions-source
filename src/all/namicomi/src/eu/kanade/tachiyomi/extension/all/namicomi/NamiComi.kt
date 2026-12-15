@@ -27,16 +27,17 @@ import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.getBooleanOrNull
 import keiyoushi.utils.getLocalStorage
 import keiyoushi.utils.getPreferences
@@ -101,7 +102,7 @@ abstract class NamiComi :
 
     override fun OkHttpClient.Builder.configureClient() = rateLimit(3) { !it.encodedPath.contains("/covers/") }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$apiUrl/title/search".toHttpUrl().newBuilder()
             .addQueryParameter("order[views]", "desc")
             .addQueryParameter("availableTranslatedLanguages[]", extLang)
@@ -110,12 +111,12 @@ abstract class NamiComi :
             .addCommonIncludeParameters()
             .addCommonTypeParameters()
             .build()
-        val response = client.get(url)
+        val response = client.get(url, Fetch.XHR)
 
         return mangaListParse(response)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = "$apiUrl/title/search".toHttpUrl().newBuilder()
             .addQueryParameter("order[publishedAt]", "desc")
             .addQueryParameter("availableTranslatedLanguages[]", extLang)
@@ -124,7 +125,7 @@ abstract class NamiComi :
             .addCommonIncludeParameters()
             .addCommonTypeParameters()
             .build()
-        val response = client.get(url)
+        val response = client.get(url, Fetch.XHR)
 
         return mangaListParse(response)
     }
@@ -150,13 +151,13 @@ abstract class NamiComi :
                 .distinct()
                 .joinToString()
             status = when (attr.publicationStatus) {
-                StatusDto.ONGOING -> SManga.ONGOING
-                StatusDto.CANCELLED -> SManga.CANCELLED
-                StatusDto.COMPLETED -> SManga.COMPLETED
-                StatusDto.HIATUS -> SManga.ON_HIATUS
-                else -> SManga.UNKNOWN
+                StatusDto.ONGOING -> SManga.Status.ONGOING
+                StatusDto.CANCELLED -> SManga.Status.CANCELLED
+                StatusDto.COMPLETED -> SManga.Status.COMPLETED
+                StatusDto.HIATUS -> SManga.Status.ON_HIATUS
+                else -> SManga.Status.UNKNOWN
             }
-            genre = buildList {
+            genres = buildList {
                 val genresMap = relationships
                     .filterIsInstance<AbstractTagDto>()
                     .groupBy({ it.attributes!!.group }) { tagDto ->
@@ -176,7 +177,7 @@ abstract class NamiComi :
                     ?.getDisplayName(extLocale)
                     ?.replaceFirstChar { it.uppercase(extLocale) }
                     ?.also { add(it) }
-            }.joinToString()
+            }
 
             attributes.title.let { titleMap ->
                 title = titleMap[extLang] ?: titleMap["en"] ?: titleMap.values.first()
@@ -188,7 +189,7 @@ abstract class NamiComi :
                 ?.attributes?.fileName
                 ?.also { coverFileName ->
                     val coverSuffix = preferences.coverQuality
-                    thumbnail_url = when (!coverSuffix.isNullOrEmpty()) {
+                    thumbnailUrl = when (!coverSuffix.isNullOrEmpty()) {
                         true -> "$cdnUrl/covers/$id/$coverFileName$coverSuffix"
                         else -> "$cdnUrl/covers/$id/$coverFileName"
                     }
@@ -211,7 +212,7 @@ abstract class NamiComi :
                 .forEach { filter -> filter.addQueryParameter(this, extLang) }
         }.build()
 
-        val response = client.get(url)
+        val response = client.get(url, Fetch.XHR)
 
         return mangaListParse(response)
     }
@@ -221,7 +222,7 @@ abstract class NamiComi :
     override suspend fun fetchFilterData(): JsonElement {
         val groupOrder = listOf("content-warnings", "format", "genre", "theme")
 
-        val tags = client.get("$apiUrl/title/tags")
+        val tags = client.get("$apiUrl/title/tags", Fetch.XHR)
             .parseAs<PaginatedResponseDto<TagDto>>(json).data
             .groupBy { it.attributes!!.group }
             .filterKeys { it in groupOrder }
@@ -275,50 +276,42 @@ abstract class NamiComi :
 
         val slug = url.pathSegments[2]
 
-        return fetchMangaUpdate(
+        return getMangaUpdate(
             manga = SManga.create().apply {
                 this.url = slug
             },
             chapters = emptyList(),
             fetchDetails = true,
             fetchChapters = false,
-        ).manga
+        ).manga()
     }
 
     override val supportRelatedMangasBySearch = true
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/$extLang/title/${manga.url}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val updatedManga = async {
-            if (!fetchDetails) {
-                return@async manga
+    ): SMangaUpdate = SMangaUpdate(
+        manga = {
+            if (fetchDetails) {
+                val url = "$apiUrl/title/${manga.url}".toHttpUrl().newBuilder()
+                    .addCommonIncludeParameters()
+                    .build()
+
+                client.get(url, Fetch.XHR).parseAs<MangaDto>(json).data?.toSManga() ?: manga
+            } else {
+                manga
             }
-
-            val url = "$apiUrl/title/${manga.url}".toHttpUrl().newBuilder()
-                .addCommonIncludeParameters()
-                .build()
-
-            client.get(url).parseAs<MangaDto>(json).data?.toSManga() ?: manga
-        }
-        val updatedChapters = async {
-            if (!fetchChapters) {
-                return@async chapters
-            }
-
-            getChapterList(manga.url)
-        }
-
-        SMangaUpdate(updatedManga.await(), updatedChapters.await())
-    }
+        },
+        chapters = { if (fetchChapters) getChapterList(manga.url) else chapters },
+    )
 
     private suspend fun getChapterList(mangaId: String): List<SChapter> {
-        val firstPage = client.get(chapterListUrl(mangaId, 0)).parseAs<ChapterListDto>(json)
+        val firstPage = client.get(chapterListUrl(mangaId, 0), Fetch.XHR).parseAs<ChapterListDto>(json)
 
         val limit = firstPage.meta.limit
         val total = firstPage.meta.total
@@ -326,7 +319,7 @@ abstract class NamiComi :
         val remainingPages = coroutineScope {
             (limit until total step limit).map { offset ->
                 async {
-                    client.get(chapterListUrl(mangaId, offset)).parseAs<ChapterListDto>(json)
+                    client.get(chapterListUrl(mangaId, offset), Fetch.XHR).parseAs<ChapterListDto>(json)
                 }
             }.awaitAll()
         }
@@ -346,7 +339,7 @@ abstract class NamiComi :
                     val body = EntityAccessRequestDto(
                         entities = chapterIds.map { EntityAccessRequestItemDto(it, "chapter") },
                     ).toJsonRequestBody(json)
-                    val response = client.post(url, body)
+                    val response = client.post(url, Fetch.XHR, body)
 
                     response.parseAs<EntityAccessMapDto>(json)
                         .data?.attributes?.map ?: emptyMap()
@@ -387,7 +380,7 @@ abstract class NamiComi :
                         append(chapterName)
                     }
                 }
-                date_upload = Instant.tryParse(attr.publishAt)
+                dateUpload = Instant.tryParse(attr.publishAt)
                 if (!isAccessible) {
                     memo = buildJsonObject {
                         put("needs_auth", true)
@@ -415,12 +408,12 @@ abstract class NamiComi :
         val url = "$apiUrl/images/chapter/${chapter.url}?newQualities=true"
 
         val response = if (needsAuth) {
-            client.get(url, authHeaders(), ensureSuccess = false)
+            client.get(url, authHeaders(), Fetch.XHR, ensureSuccess = false)
         } else {
-            client.get(url, ensureSuccess = false).let {
+            client.get(url, Fetch.XHR, ensureSuccess = false).let {
                 if (it.code == 402) {
                     it.close()
-                    client.get(url, authHeaders(), ensureSuccess = false)
+                    client.get(url, authHeaders(), Fetch.XHR, ensureSuccess = false)
                 } else {
                     it
                 }
@@ -528,6 +521,7 @@ abstract class NamiComi :
 
             val response = client.post(
                 "https://auth.$domain/realms/namicomi/protocol/openid-connect/token",
+                Fetch.XHR,
                 body,
                 ensureSuccess = false,
             )

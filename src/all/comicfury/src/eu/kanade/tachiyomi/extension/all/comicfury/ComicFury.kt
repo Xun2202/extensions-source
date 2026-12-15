@@ -6,22 +6,21 @@ import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
 import keiyoushi.lib.textinterceptor.TextInterceptor
 import keiyoushi.lib.textinterceptor.TextInterceptorHelper
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.tryParseDate
 import keiyoushi.utils.tryParseDateTime
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -48,10 +47,10 @@ abstract class ComicFury :
         .addInterceptor(TextInterceptor())
 
     // ========================= Popular =========================
-    override suspend fun getPopularManga(page: Int): MangasPage = getSearchMangaList(page, "", buildFilterList(1))
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getSearchMangaList(page, "", buildFilterList(1))
 
     // ========================= Latest =========================
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getSearchMangaList(page, "", buildFilterList(2))
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getSearchMangaList(page, "", buildFilterList(2))
 
     // ========================= Search =========================
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -90,14 +89,14 @@ abstract class ComicFury :
             }
         }
 
-        val jsp = client.get(req.build()).asJsoup()
+        val jsp = client.get(req.build(), Fetch.DOCUMENT).asJsoup()
         val list: MutableList<SManga> = arrayListOf()
         for (result in jsp.select("div.webcomic-result")) {
             list.add(
                 SManga.create().apply {
                     url = result.selectFirst("div.webcomic-result-avatar a")!!.attr("href")
                     title = result.selectFirst("div.webcomic-result-title")!!.attr("title")
-                    thumbnail_url = result.selectFirst("div.webcomic-result-avatar a img")!!.absUrl("src")
+                    thumbnailUrl = result.selectFirst("div.webcomic-result-avatar a img")!!.absUrl("src")
                 },
             )
         }
@@ -129,23 +128,23 @@ abstract class ComicFury :
     }
 
     // ========================= Details =========================
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
+    ): SMangaUpdate {
         val archiveUrl = "$baseUrl/read/${manga.url.substringAfter("?url=")}/archive"
         val detailsUrl = baseUrl + manga.url
 
-        val newChapters = if (fetchChapters) async { getChapterList(archiveUrl) } else null
-        val newManga = if (fetchDetails) getMangaDetails(manga, detailsUrl) else manga
-
-        SMangaUpdate(newManga, newChapters?.await() ?: chapters)
+        return SMangaUpdate(
+            manga = { if (fetchDetails) getMangaDetails(manga, detailsUrl) else manga },
+            chapters = { if (fetchChapters) getChapterList(archiveUrl) else chapters },
+        )
     }
 
     private suspend fun getMangaDetails(manga: SManga, url: String): SManga {
-        val response = client.get(url)
+        val response = client.get(url, Fetch.DOCUMENT)
         val responseUrl = response.request.url.toString()
         val jsp = response.asJsoup()
         val desDiv = jsp.selectFirst("div.description-tags")
@@ -156,8 +155,8 @@ abstract class ComicFury :
             description = desDiv?.parent()?.ownText()
                 ?: jsp.selectFirst("div.username-and-title em")?.text()
             // Fallback to parsing from the profile page's authorinfo block when description-tags is null.
-            genre = desDiv?.children()?.eachText()?.joinToString(", ")
-                ?: jsp.select("div.authorinfo:contains(Genre) a").eachText().joinToString(", ")
+            genres = desDiv?.children()?.eachText()
+                ?: jsp.select("div.authorinfo:contains(Genre) a").eachText()
             author = jsp.select("a.authorname").eachText().joinToString(", ")
         }
     }
@@ -173,7 +172,7 @@ abstract class ComicFury :
         setUrlWithoutDomain(this@toSManga.absUrl("href"))
         val comicName = this@toSManga.select(".archive-comic-title").text()
         name = if (chapterHeader.isNullOrEmpty()) comicName else "$chapterHeader - $comicName"
-        date_upload = this@toSManga.select(".archive-comic-date").text().toDate()
+        dateUpload = this@toSManga.select(".archive-comic-date").text().toDate()
     }
 
     private suspend fun collect(startPage: Document, chapterHeader: String? = null): List<SChapter> {
@@ -191,14 +190,14 @@ abstract class ComicFury :
             // Fetch the next page and repeat. If there are no more pages, exit.
             val nextPageButton = currentPage.selectFirst(nextPageSelector) ?: break
             val url = nextPageButton.absUrl("href")
-            currentPage = client.get(url).asJsoup()
+            currentPage = client.get(url, Fetch.DOCUMENT).asJsoup()
         }
 
         return chapters
     }
 
     private suspend fun getChapterList(url: String): List<SChapter> {
-        val response = client.get(url)
+        val response = client.get(url, Fetch.DOCUMENT)
         val pathSegments = response.request.url.pathSegments
         val jsp = response.asJsoup()
         val chapters = mutableListOf<SChapter>()
@@ -208,7 +207,7 @@ abstract class ComicFury :
             archiveElements.forEach { element ->
                 val url = element.absUrl("href")
                 val chapterHeader = element.select(".archive-chapter-title").text().ifEmpty { element.text() }
-                val currentPage = client.get(url).asJsoup()
+                val currentPage = client.get(url, Fetch.DOCUMENT).asJsoup()
                 chapters.addAll(collect(currentPage, chapterHeader))
             }
         } else {
@@ -223,7 +222,7 @@ abstract class ComicFury :
             if (slug.isNotEmpty()) {
                 val customUrl = "https://$slug.webcomic.ws/archive/comics"
                 try {
-                    val customDoc = client.get(customUrl).asJsoup()
+                    val customDoc = client.get(customUrl, Fetch.DOCUMENT).asJsoup()
                     customDoc.select("div.archivecomic, div.nl-archivecomic").forEach { element ->
                         val linkElement = element.selectFirst("a") ?: return@forEach
                         val chapterHeader = element.parent()?.previousElementSibling()?.selectFirst("h3")?.text()
@@ -232,7 +231,7 @@ abstract class ComicFury :
                                 this.url = linkElement.absUrl("href")
                                 val comicName = linkElement.text()
                                 name = if (chapterHeader.isNullOrEmpty()) comicName else "$chapterHeader - $comicName"
-                                date_upload = element.selectFirst(".comicposttime, .nl-archivecomicposttime")?.text()?.toDate() ?: 0L
+                                dateUpload = element.selectFirst(".comicposttime, .nl-archivecomicposttime")?.text()?.toDate() ?: 0L
                             },
                         )
                     }
@@ -243,7 +242,7 @@ abstract class ComicFury :
         }
 
         return chapters
-            .mapIndexed { index, sChapter -> sChapter.apply { chapter_number = index.toFloat() } }
+            .mapIndexed { index, sChapter -> sChapter.apply { chapterNumber = index.toFloat() } }
             .reversed()
     }
 
@@ -254,7 +253,7 @@ abstract class ComicFury :
         } else {
             "$baseUrl${chapter.url}"
         }
-        val response = client.get(url)
+        val response = client.get(url, Fetch.DOCUMENT)
         val responseUrl = response.request.url.toString()
         val jsp = response.asJsoup()
         val pages: MutableList<Page> = arrayListOf()

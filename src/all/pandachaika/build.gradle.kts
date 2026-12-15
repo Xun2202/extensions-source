@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "PandaChaika"
-    versionCode = 1
+    versionCode = 3
     contentWarning = ContentWarning.NSFW
-    libVersion = "1.6"
 
     listOf(
         "all",

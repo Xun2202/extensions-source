@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.vi.navyteam
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParseDate
@@ -35,11 +36,11 @@ abstract class NavyTeam : KeiSource() {
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$baseUrl/danh-sach-truyen/truyen-tranh".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
             .build()
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select(".comic-item").mapNotNull { card ->
             val link = card.selectFirst("a[href*=/truyen/]") ?: return@mapNotNull null
             val title = card.selectFirst(".comic-title")?.text()?.takeIf(String::isNotBlank)
@@ -48,7 +49,7 @@ abstract class NavyTeam : KeiSource() {
             SManga.create().apply {
                 setUrlWithoutDomain(link.absUrl("href"))
                 this.title = title
-                thumbnail_url = card.selectFirst(".comic-cover img")?.absUrl("src")
+                thumbnailUrl = card.selectFirst(".comic-cover img")?.absUrl("src")
             }
         }
         val hasNextPage = document.select(".pagination a, nav a")
@@ -63,7 +64,7 @@ abstract class NavyTeam : KeiSource() {
 
     override val supportsLatest = false
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = MangasPage(emptyList(), false)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = MangasPage(emptyList(), false)
 
     // ============================== Search ================================
 
@@ -77,7 +78,7 @@ abstract class NavyTeam : KeiSource() {
         val url = "$baseUrl/api/search-story".toHttpUrl().newBuilder()
             .addQueryParameter("keyword", query)
             .build()
-        val mangas = client.get(url).parseAs<List<SearchResult>>().map(SearchResult::toSManga)
+        val mangas = client.get(url, Fetch.XHR).parseAs<List<SearchResult>>().map(SearchResult::toSManga)
         return MangasPage(mangas, false)
     }
 
@@ -87,16 +88,16 @@ abstract class NavyTeam : KeiSource() {
         if (url.host != baseUrl.toHttpUrl().host || url.pathSegments.firstOrNull() != "truyen") return null
         val slug = url.pathSegments.getOrNull(1)?.takeIf(String::isNotBlank) ?: return null
         val manga = SManga.create().apply { this.url = "/truyen/$slug" }
-        return fetchMangaUpdate(manga, emptyList(), true, true).manga
+        return getMangaUpdate(manga, emptyList(), true, true).manga()
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(
             manga = parseMangaDetails(document, manga.url),
             chapters = parseChapterList(document),
@@ -106,20 +107,18 @@ abstract class NavyTeam : KeiSource() {
     private fun parseMangaDetails(document: Document, mangaUrl: String) = SManga.create().apply {
         url = mangaUrl
         title = document.selectFirst(".info-title h2")!!.text()
-        thumbnail_url = document.selectFirst(".info-cover img")?.absUrl("src")
+        thumbnailUrl = document.selectFirst(".info-cover img")?.absUrl("src")
         author = document.findValue("Tác giả")
-        genre = document.selectFirst(".tags")?.select("a[href*=/the-loai/]")
+        genres = document.selectFirst(".tags")?.select("a[href*=/the-loai/]")
             .orEmpty()
             .map { it.text().removePrefix("#").trim() }
             .filter(String::isNotBlank)
             .distinct()
-            .joinToString()
-            .ifEmpty { null }
         description = document.selectFirst(".pop-description, .description, .story-description")?.text()
         status = when (document.findValue("Tình trạng")?.lowercase()) {
-            "ongoing" -> SManga.ONGOING
-            "completed" -> SManga.COMPLETED
-            else -> SManga.UNKNOWN
+            "ongoing" -> SManga.Status.ONGOING
+            "completed" -> SManga.Status.COMPLETED
+            else -> SManga.Status.UNKNOWN
         }
     }
 
@@ -135,7 +134,7 @@ abstract class NavyTeam : KeiSource() {
             SChapter.create().apply {
                 setUrlWithoutDomain(link.absUrl("href"))
                 name = link.selectFirst("h3")!!.text()
-                date_upload = parseChapterDate(link.selectFirst(".chapter-date")?.text())
+                dateUpload = parseChapterDate(link.selectFirst(".chapter-date")?.text())
             }
         }
 
@@ -146,7 +145,7 @@ abstract class NavyTeam : KeiSource() {
     // =============================== Pages ================================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> = client
-        .get(getChapterUrl(chapter))
+        .get(getChapterUrl(chapter), Fetch.DOCUMENT)
         .asJsoup()
         .select("img.manga-img")
         .mapIndexed { index, image -> Page(index, imageUrl = image.absUrl("src")) }
@@ -190,7 +189,7 @@ abstract class NavyTeam : KeiSource() {
         fun toSManga() = SManga.create().apply {
             url = "/truyen/$slug"
             title = this@SearchResult.title
-            thumbnail_url = cover
+            thumbnailUrl = cover
         }
     }
 }

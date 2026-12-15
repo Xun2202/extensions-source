@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.es.plottwistnofansub
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParseDate
@@ -31,22 +32,22 @@ abstract class PlotTwistNoFansub : KeiSource() {
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int) = getMangaList(page, "", "trending")
+    override suspend fun getPopularMangaList(page: Int) = getMangaList(page, "", "trending")
 
     // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int) = getMangaList(page, "", "latest3")
+    override suspend fun getLatestMangaList(page: Int) = getMangaList(page, "", "latest3")
 
     // =============================== Search ===============================
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.pathSegments.count(String::isNotBlank) < 2) return null
-        return fetchMangaUpdate(
+        return getMangaUpdate(
             SManga.create().apply { this.url = url.encodedPath },
             emptyList(),
             true,
             false,
-        ).manga
+        ).manga()
     }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList) = getMangaList(page, query)
@@ -68,6 +69,7 @@ abstract class PlotTwistNoFansub : KeiSource() {
                     addQueryParameter("m_orderby", sort)
                 }
             }.build(),
+            Fetch.DOCUMENT,
         ),
     )
 
@@ -81,7 +83,7 @@ abstract class PlotTwistNoFansub : KeiSource() {
                 title = a.attr("title").takeIf { it.isNotEmpty() }
                     ?: element.selectFirst("figcaption")?.text()
                     ?: throw Exception("Missing title for manga at ${a.attr("href")}")
-                thumbnail_url = element.selectFirst("img")?.imgAttr()
+                thumbnailUrl = element.selectFirst("img")?.imgAttr()
             }
         }
 
@@ -92,13 +94,13 @@ abstract class PlotTwistNoFansub : KeiSource() {
     // ========================= Manga Update =========================
     override val supportRelatedMangasBySearch = true
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val doc = client.get(getMangaUrl(manga)).asJsoup()
+        val doc = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(
             parseDetails(doc),
             if (fetchChapters) parseChapters(doc) else chapters,
@@ -113,14 +115,14 @@ abstract class PlotTwistNoFansub : KeiSource() {
             ?: document.selectFirst(".post-title h1")?.text()
             ?: throw Exception("Manga title not found")
 
-        thumbnail_url = document.selectFirst(".mn-detail-cover-frame img")?.imgAttr()
+        thumbnailUrl = document.selectFirst(".mn-detail-cover-frame img")?.imgAttr()
             ?: document.selectFirst(".summary_image img")?.imgAttr()
 
         description = document.selectFirst(".mn-detail-synopsis")?.text()
             ?: document.selectFirst(".summary__content")?.text()
 
-        genre = document.select(".mn-detail-genres-desktop a").joinToString { it.text() }
-            .ifEmpty { document.select(".genres-content a").joinToString { it.text() } }
+        genres = document.select(".mn-detail-genres-desktop a").eachText()
+            .ifEmpty { document.select(".genres-content a").eachText() }
 
         author = document.selectFirst(".mn-detail-pill-label:contains(Autor) + .mn-detail-pill-value")?.text()
             ?: document.selectFirst(".author-content a")?.text()
@@ -130,11 +132,11 @@ abstract class PlotTwistNoFansub : KeiSource() {
             ?.firstOrNull { it.startsWith("mn-st-") } ?: ""
 
         status = when {
-            statusClass == "mn-st-emit" || statusPill.contains("en emisión", true) || statusPill.contains("en curso", true) -> SManga.ONGOING
-            statusClass == "mn-st-comp" || statusPill.contains("finalizado", true) || statusPill.contains("completado", true) -> SManga.COMPLETED
-            statusClass == "mn-st-cancel" || statusPill.contains("cancelado", true) -> SManga.CANCELLED
-            statusClass == "mn-st-pause" || statusPill.contains("en espera", true) -> SManga.ON_HIATUS
-            else -> SManga.UNKNOWN
+            statusClass == "mn-st-emit" || statusPill.contains("en emisión", true) || statusPill.contains("en curso", true) -> SManga.Status.ONGOING
+            statusClass == "mn-st-comp" || statusPill.contains("finalizado", true) || statusPill.contains("completado", true) -> SManga.Status.COMPLETED
+            statusClass == "mn-st-cancel" || statusPill.contains("cancelado", true) -> SManga.Status.CANCELLED
+            statusClass == "mn-st-pause" || statusPill.contains("en espera", true) -> SManga.Status.ON_HIATUS
+            else -> SManga.Status.UNKNOWN
         }
     }
 
@@ -168,7 +170,7 @@ abstract class PlotTwistNoFansub : KeiSource() {
                         append("Capítulo $num")
                         if (extend.isNotEmpty()) append(" - $extend")
                     }
-                    date_upload = dateFormat.tryParseDate(dateText)
+                    dateUpload = dateFormat.tryParseDate(dateText)
                 },
             )
         }
@@ -196,7 +198,7 @@ abstract class PlotTwistNoFansub : KeiSource() {
                         .build()
 
                     runCatching {
-                        client.post("$baseUrl/wp-admin/admin-ajax.php", form)
+                        client.post("$baseUrl/wp-admin/admin-ajax.php", Fetch.DOCUMENT, form)
                             .parseAs<ChapterAjaxResponse>()
                             .let { Jsoup.parseBodyFragment(it.data.html, baseUrl) }
                             .select("a.mn-detail-chapter-item")
@@ -210,7 +212,7 @@ abstract class PlotTwistNoFansub : KeiSource() {
 
     // =============================== Pages ================================
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         return (
             document.select("div.reading-content img").ifEmpty {
                 document.select("img.wp-manga-chapter-img")

@@ -5,15 +5,16 @@ import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
@@ -52,16 +53,16 @@ abstract class Cartoon18 :
         val manga = SManga.create().apply {
             this.url = path
         }
-        return fetchMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val response = client.get("$baseUrlWithLang?sort=hits&page=$page", headers)
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val response = client.get("$baseUrlWithLang?sort=hits&page=$page", headers, Fetch.DOCUMENT)
         return mangaParse(response)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val response = client.get("$baseUrlWithLang?sort=created&page=$page", headers)
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        val response = client.get("$baseUrlWithLang?sort=created&page=$page", headers, Fetch.DOCUMENT)
         return mangaParse(response)
     }
 
@@ -81,7 +82,7 @@ abstract class Cartoon18 :
             }
         }.build()
 
-        val response = client.get(url, headers)
+        val response = client.get(url, headers, Fetch.DOCUMENT)
         return mangaParse(response)
     }
 
@@ -96,14 +97,14 @@ abstract class Cartoon18 :
             SManga.create().apply {
                 url = link.attr("href")
                 title = titleText
-                thumbnail_url = img?.let { el ->
+                thumbnailUrl = img?.let { el ->
                     el.attr("abs:data-src").ifEmpty { el.attr("abs:src") }
                 }
                 val genres = card.select(".card-body div a.badge")
                     .map { it.text().trim() }
                     .filter { it.isNotEmpty() }
                 if (genres.isNotEmpty()) {
-                    genre = genres.joinToString()
+                    this.genres = genres
                 }
             }
         }
@@ -113,13 +114,13 @@ abstract class Cartoon18 :
         return MangasPage(mangas, !isLastPage)
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga), headers).asJsoup()
+        val document = client.get(getMangaUrl(manga), headers, Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(
             manga = mangaDetailsParse(document, manga),
             chapters = chapterListParse(document),
@@ -143,7 +144,7 @@ abstract class Cartoon18 :
                 throw Exception("Missing manga title")
             }
             document.selectFirst("div.content h1.title ~ div.row a img")?.let { img ->
-                thumbnail_url = img.attr("abs:src").ifEmpty { img.attr("abs:data-src") }
+                thumbnailUrl = img.attr("abs:src").ifEmpty { img.attr("abs:data-src") }
             }
             if (!authorText.isNullOrEmpty()) {
                 author = authorText.replace(",(\\S)".toRegex(), ", $1")
@@ -152,7 +153,7 @@ abstract class Cartoon18 :
                 description = descText
             }
             if (genres.isNotEmpty()) {
-                genre = genres.joinToString()
+                this.genres = genres
             }
         }
     }
@@ -170,7 +171,7 @@ abstract class Cartoon18 :
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter), headers).asJsoup()
+        val document = client.get(getChapterUrl(chapter), headers, Fetch.DOCUMENT).asJsoup()
         val images = document.select("div#app > div > a img, div#app img")
         return images.mapIndexed { index, image ->
             val url = image.attr("abs:src").ifEmpty { image.attr("abs:data-src") }
@@ -181,7 +182,7 @@ abstract class Cartoon18 :
     override val supportsFilterFetching = true
 
     override suspend fun fetchFilterData(): JsonElement {
-        val document = client.get("$baseUrlWithLang/category", headers).asJsoup()
+        val document = client.get("$baseUrlWithLang/category", headers, Fetch.DOCUMENT).asJsoup()
         val items = document.select("div.content a.btn")
         val keywords = items.mapNotNull { btn ->
             val href = btn.attr("href")

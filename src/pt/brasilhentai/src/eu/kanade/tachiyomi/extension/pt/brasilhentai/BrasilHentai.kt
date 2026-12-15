@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.pt.brasilhentai
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -24,19 +25,18 @@ import kotlin.time.Instant
 
 @Source
 abstract class BrasilHentai : KeiSource() {
-
     override val supportsLatest = false
 
     override fun OkHttpClient.Builder.configureClient() = rateLimit(4)
 
-    override suspend fun getPopularManga(page: Int) = popularMangaParse(client.get("$baseUrl/page/$page").asJsoup())
+    override suspend fun getPopularMangaList(page: Int) = popularMangaParse(client.get("$baseUrl/page/$page", Fetch.DOCUMENT).asJsoup())
 
     private fun popularMangaParse(document: Document): MangasPage {
         val mangas = document.select(".content-area article").map { element ->
             SManga.create().apply {
                 val anchor = element.selectFirst("a[title]")!!
                 title = anchor.attr("title")
-                thumbnail_url = element.selectFirst("img")?.absUrl("src")
+                thumbnailUrl = element.selectFirst("img")?.absUrl("src")
                 setUrlWithoutDomain(anchor.absUrl("href"))
             }
         }
@@ -44,7 +44,7 @@ abstract class BrasilHentai : KeiSource() {
         return MangasPage(mangas, hasNextPage)
     }
 
-    override suspend fun getLatestUpdates(page: Int) = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int) = throw UnsupportedOperationException()
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val category = filters.firstInstanceOrNull<CategoryFilter>()?.selectedValue() ?: ""
@@ -57,43 +57,43 @@ abstract class BrasilHentai : KeiSource() {
             "$baseUrl/category/$category/page/$page/".toHttpUrl()
         }
 
-        return popularMangaParse(client.get(url).asJsoup())
+        return popularMangaParse(client.get(url, Fetch.DOCUMENT).asJsoup())
     }
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.pathSegments.count(String::isNotBlank) < 1) return null
-        return fetchMangaUpdate(
+        return getMangaUpdate(
             SManga.create().apply { this.url = url.encodedPath },
             emptyList(),
             true,
             false,
-        ).manga
+        ).manga()
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val doc = client.get(getMangaUrl(manga)).asJsoup()
+        val doc = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         return SMangaUpdate(
             SManga.create().apply {
                 url = manga.url
                 title = doc.selectFirst("h1")!!.ownText()
-                thumbnail_url = doc.selectFirst(".entry-content p a img")?.absUrl("src")
+                thumbnailUrl = doc.selectFirst(".entry-content p a img")?.absUrl("src")
                 description = doc.selectFirst(".entry-content")?.text()
-                genre = doc.select(".cat-links a").eachText().joinToString()
+                genres = doc.select(".cat-links a").eachText()
 
                 author = doc.selectFirst(".author")?.text()
-                status = SManga.COMPLETED
+                status = SManga.Status.COMPLETED
             },
             listOf(
                 SChapter.create().apply {
                     name = "Capítulo único"
                     url = manga.url
-                    date_upload = Instant.tryParse(
+                    dateUpload = Instant.tryParse(
                         doc.selectFirst(".entry-date.published")?.attr("datetime"),
                     )
                 },
@@ -102,7 +102,7 @@ abstract class BrasilHentai : KeiSource() {
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         return document.select(".entry-content p > img").mapIndexed { index, element ->
             Page(index, imageUrl = element.absUrl("src"))
         }
@@ -110,7 +110,7 @@ abstract class BrasilHentai : KeiSource() {
 
     override val supportsFilterFetching = true
 
-    override suspend fun fetchFilterData() = client.get(baseUrl).asJsoup().select("#categories-2 li a").associate { element ->
+    override suspend fun fetchFilterData() = client.get(baseUrl, Fetch.DOCUMENT).asJsoup().select("#categories-2 li a").associate { element ->
         val url = element.absUrl("href")
         val category = url.split("/").filter { it.isNotBlank() }.last()
         element.ownText() to category

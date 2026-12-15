@@ -5,19 +5,18 @@ import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -46,7 +45,7 @@ abstract class Pixiv :
      * returned as a [Result.failure].
      */
     private suspend inline fun <reified T> HttpUrl.Builder.executeApi(): Result<T> {
-        val resp = client.get(build(), apiHeaders, ensureSuccess = false).parseAs<PixivApiResponse>()
+        val resp = client.get(build(), apiHeaders, Fetch.XHR, ensureSuccess = false).parseAs<PixivApiResponse>()
         if (resp.error) {
             return Result.failure(PixivApiException(resp.message))
         }
@@ -56,7 +55,7 @@ abstract class Pixiv :
     private var popularMangaNextPage = 1
     private lateinit var popularMangaBuffer: PagedBuffer<SManga>
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         if (page == 1) {
             val seen = mutableSetOf<String>()
             popularMangaBuffer = PagedBuffer { p ->
@@ -106,7 +105,7 @@ abstract class Pixiv :
             SManga.create().apply {
                 url = "/users/${target.userId}"
                 title = user?.name ?: "User ${target.userId}"
-                thumbnail_url = user?.imageBig
+                thumbnailUrl = user?.imageBig
             }
         }
     }
@@ -267,7 +266,7 @@ abstract class Pixiv :
         return PagedBuffer { p ->
             searchUsers.setEncodedQueryParameter("p", p.toString())
 
-            val doc = client.get(searchUsers.build(), searchHeaders, ensureSuccess = false).asJsoup()
+            val doc = client.get(searchUsers.build(), searchHeaders, Fetch.DOCUMENT, ensureSuccess = false).asJsoup()
             val nextDataScript = doc.selectFirst("script#__NEXT_DATA__")?.data() ?: return@PagedBuffer null
 
             val pageProps = nextDataScript.parseAs<PixivNextData>().props.pageProps
@@ -281,7 +280,7 @@ abstract class Pixiv :
                 SManga.create().apply {
                     url = "/users/$userId"
                     title = user?.name ?: "User $userId"
-                    thumbnail_url = user?.imageBig
+                    thumbnailUrl = user?.imageBig
                 }
             }
         }
@@ -324,12 +323,12 @@ abstract class Pixiv :
             val manga = SManga.create()
             manga.setUrlWithoutDomain("/artworks/${id!!}")
             manga.title = title ?: "(null)"
-            manga.thumbnail_url = url
+            manga.thumbnailUrl = url
             return manga
         } else {
             val series = series.copy(userId = series.userId ?: author_details?.user_id)
             val manga = series.toSManga().apply {
-                thumbnail_url = thumbnail_url ?: this@toSManga.url
+                thumbnailUrl = thumbnailUrl ?: this@toSManga.url
             }
             return manga
         }
@@ -339,14 +338,14 @@ abstract class Pixiv :
         val manga = SManga.create()
         manga.setUrlWithoutDomain("/user/${userId!!}/series/$id")
         manga.title = title ?: "(null)"
-        manga.thumbnail_url = coverImage
+        manga.thumbnailUrl = coverImage
         return manga
     }
 
     private var latestMangaNextPage = 1
     private lateinit var latestMangaBuffer: PagedBuffer<SManga>
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         if (page == 1) {
             val seen = mutableSetOf<String>()
             val call = apiUrl("/touch/ajax/latest?type=manga")
@@ -402,7 +401,7 @@ abstract class Pixiv :
         }
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -411,12 +410,10 @@ abstract class Pixiv :
         val target = PixivTarget.fromUri(baseUrl + manga.url)
             ?: return SMangaUpdate(manga, if (fetchChapters) emptyList() else chapters)
 
-        return coroutineScope {
-            val details = async { if (fetchDetails) updateMangaDetails(manga, target) else manga }
-            val chapterList = async { if (fetchChapters) getChapterList(target) else chapters }
-
-            SMangaUpdate(details.await(), chapterList.await())
-        }
+        return SMangaUpdate(
+            manga = { if (fetchDetails) updateMangaDetails(manga, target) else manga },
+            chapters = { if (fetchChapters) getChapterList(target) else chapters },
+        )
     }
 
     private suspend fun updateMangaDetails(manga: SManga, target: PixivTarget): SManga {
@@ -430,7 +427,7 @@ abstract class Pixiv :
                     manga.artist = it
                 }
                 response?.comment?.let { manga.description = it }
-                response?.imageBig?.let { manga.thumbnail_url = it }
+                response?.imageBig?.let { manga.thumbnailUrl = it }
             }
             is PixivTarget.Series -> {
                 val series = apiUrl("/touch/ajax/illust/series/${target.seriesId}")
@@ -447,10 +444,10 @@ abstract class Pixiv :
                 }
 
                 val tags = illusts.flatMap { it.tags ?: emptyList() }.toSet()
-                if (tags.isNotEmpty()) manga.genre = tags.joinToString()
+                if (tags.isNotEmpty()) manga.genres = tags.toList()
 
                 val coverImage = series.coverImage?.let { if (it.isString) it.content else null }
-                (coverImage ?: illusts.firstOrNull()?.url)?.let { manga.thumbnail_url = it }
+                (coverImage ?: illusts.firstOrNull()?.url)?.let { manga.thumbnailUrl = it }
             }
             is PixivTarget.Illustration -> {
                 val illust = getIllustCached(target.illustId)!!
@@ -463,8 +460,8 @@ abstract class Pixiv :
                 }
 
                 illust.comment?.let { manga.description = it }
-                illust.tags?.let { manga.genre = it.joinToString() }
-                illust.url?.let { manga.thumbnail_url = it }
+                illust.tags?.let { manga.genres = it }
+                illust.url?.let { manga.thumbnailUrl = it }
             }
         }
 
@@ -482,8 +479,8 @@ abstract class Pixiv :
             SChapter.create().apply {
                 setUrlWithoutDomain("/artworks/${illust.id!!}")
                 name = illust.title ?: "(null)"
-                date_upload = (illust.upload_timestamp ?: 0) * 1000
-                chapter_number = (illusts.size - i).toFloat()
+                dateUpload = (illust.upload_timestamp ?: 0) * 1000
+                chapterNumber = (illusts.size - i).toFloat()
             }
         }
     }

@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.vi.mangamori
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.extractNextJs
 import keiyoushi.utils.parseAs
@@ -27,8 +28,8 @@ abstract class MangaMori : KeiSource() {
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val document = client.get(baseUrl).asJsoup()
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val document = client.get(baseUrl, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("a.group.block.h-full[href^=/truyen/]")
             .mapNotNull { card ->
                 val titleElement = card.selectFirst("h3") ?: return@mapNotNull null
@@ -39,7 +40,7 @@ abstract class MangaMori : KeiSource() {
                 SManga.create().apply {
                     url = slug
                     title = titleElement.text()
-                    thumbnail_url = card.selectFirst("img")?.absUrl("src")
+                    thumbnailUrl = card.selectFirst("img")?.absUrl("src")
                     author = titleElement.nextElementSibling()?.text()
                 }
             }
@@ -51,7 +52,7 @@ abstract class MangaMori : KeiSource() {
 
     override val supportsLatest = false
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = MangasPage(emptyList(), false)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = MangasPage(emptyList(), false)
 
     // ============================== Search ================================
 
@@ -65,7 +66,7 @@ abstract class MangaMori : KeiSource() {
         val url = "$baseUrl/api/search".toHttpUrl().newBuilder()
             .addQueryParameter("q", query)
             .build()
-        val result = client.get(url).parseAs<SearchResponse>()
+        val result = client.get(url, Fetch.XHR).parseAs<SearchResponse>()
         return MangasPage(result.data.map(SearchComic::toSManga), false)
     }
 
@@ -79,17 +80,17 @@ abstract class MangaMori : KeiSource() {
         if (url.host != baseUrl.toHttpUrl().host || url.pathSegments.firstOrNull() != "truyen") return null
         val slug = url.pathSegments.getOrNull(1)?.takeIf(String::isNotBlank) ?: return null
         val manga = SManga.create().apply { this.url = slug }
-        return fetchMangaUpdate(manga, emptyList(), true, false).manga
+        return getMangaUpdate(manga, emptyList(), true, false).manga()
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val slug = manga.url.substringAfterLast('/')
-        val document = client.get("$baseUrl/truyen/$slug").asJsoup()
+        val document = client.get("$baseUrl/truyen/$slug", Fetch.DOCUMENT).asJsoup()
         val titleElement = document.selectFirst("h1") ?: return SMangaUpdate(manga, chapters)
         val detailsContainer = titleElement.parent()
         val statusText = detailsContainer?.select("span")
@@ -106,13 +107,13 @@ abstract class MangaMori : KeiSource() {
             manga = SManga.create().apply {
                 url = slug
                 title = titleElement.text()
-                thumbnail_url = detailsContainer?.parent()?.selectFirst("img")?.absUrl("src")
+                thumbnailUrl = detailsContainer?.parent()?.selectFirst("img")?.absUrl("src")
                 author = titleElement.nextElementSibling()?.select("span")?.last()?.text()
                 description = document.selectFirst("h2:containsOwn(Nội dung) + p")?.text()
                 status = when (statusText) {
-                    "đang tiến hành" -> SManga.ONGOING
-                    "hoàn thành" -> SManga.COMPLETED
-                    else -> SManga.UNKNOWN
+                    "đang tiến hành" -> SManga.Status.ONGOING
+                    "hoàn thành" -> SManga.Status.COMPLETED
+                    else -> SManga.Status.UNKNOWN
                 }
             },
             chapters = chapterPayload?.toSChapterList(slug) ?: chapters,
@@ -124,7 +125,7 @@ abstract class MangaMori : KeiSource() {
     // =============================== Pages ================================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val payload = document.extractNextJs<ReaderPayload> { element ->
             element is JsonObject &&
                 "chapter" in element &&

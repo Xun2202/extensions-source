@@ -3,18 +3,18 @@ package eu.kanade.tachiyomi.extension.tr.holyscans
 import android.text.InputType
 import androidx.preference.EditTextPreference
 import androidx.preference.PreferenceScreen
-import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
@@ -35,7 +35,6 @@ import kotlin.concurrent.withLock
 abstract class HolyScans :
     KeiSource(),
     ConfigurableSource {
-
     override val supportsLatest = false
 
     private val preferences by getPreferencesLazy()
@@ -46,7 +45,7 @@ abstract class HolyScans :
 
     // ============================== Popular ==============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val form = FormBody.Builder()
             .add("action", "filter_manga_archive")
             .add("paged", page.toString())
@@ -54,12 +53,12 @@ abstract class HolyScans :
 
         val referer = "$baseUrl/manga/?m_orderby=views"
         val popularHeaders = headers.newBuilder().set("Referer", referer).build()
-        return parseAjaxMangaList(client.post("$baseUrl/wp-admin/admin-ajax.php", popularHeaders, form))
+        return parseAjaxMangaList(client.post("$baseUrl/wp-admin/admin-ajax.php", popularHeaders, Fetch.XHR, form))
     }
 
     // ============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     // ============================== Search ===============================
 
@@ -70,13 +69,13 @@ abstract class HolyScans :
                 .add("keyword", query)
                 .build()
 
-            val dto = client.post("$baseUrl/wp-admin/admin-ajax.php", body = form).parseAs<LiveSearchResponse>()
+            val dto = client.post("$baseUrl/wp-admin/admin-ajax.php", fetch = Fetch.XHR, body = form).parseAs<LiveSearchResponse>()
             val document = Jsoup.parseBodyFragment(dto.data, baseUrl)
             val mangas = document.select("a.holy-live-result-item").map { element ->
                 SManga.create().apply {
                     setUrlWithoutDomain(element.absUrl("href"))
                     title = element.select("span").text()
-                    thumbnail_url = element.select("img").attr("abs:src")
+                    thumbnailUrl = element.select("img").attr("abs:src")
                 }
             }
             return MangasPage(mangas, false)
@@ -94,7 +93,7 @@ abstract class HolyScans :
         types.forEach { form.add("types[]", it) }
         statuses.forEach { form.add("statuses[]", it) }
 
-        return parseAjaxMangaList(client.post("$baseUrl/wp-admin/admin-ajax.php", body = form.build()))
+        return parseAjaxMangaList(client.post("$baseUrl/wp-admin/admin-ajax.php", fetch = Fetch.XHR, body = form.build()))
     }
 
     private fun parseAjaxMangaList(response: Response): MangasPage {
@@ -111,7 +110,7 @@ abstract class HolyScans :
                     setUrlWithoutDomain(imageBox.attr("abs:data-href"))
                     title = imageBox.selectFirst("img")!!.attr("alt")
                 }
-                thumbnail_url = element.selectFirst(".mc-image-box img")?.attr("abs:src")
+                thumbnailUrl = element.selectFirst(".mc-image-box img")?.attr("abs:src")
             }
         }
         return MangasPage(mangas, dto.hasNext)
@@ -119,25 +118,25 @@ abstract class HolyScans :
 
     // ============================== Details ==============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         manga.apply {
             title = document.selectFirst("h1.hs-title")?.text() ?: throw Exception("Manga başlığı bulunamadı")
             // the cover <img> is a locked placeholder for guests, og:image always has the real cover
-            thumbnail_url = document.selectFirst("meta[property=og:image]")?.attr("content")
+            thumbnailUrl = document.selectFirst("meta[property=og:image]")?.attr("content")
             author = document.selectFirst(".hs-info-row:contains(Yazar) .val")?.text()
             artist = document.selectFirst(".hs-info-row:contains(Çizer) .val")?.text()
-            genre = document.select(".hs-genres a").joinToString { it.text() }
+            genres = document.select(".hs-genres a").map { it.text() }
             status = when (document.selectFirst(".hs-info-row:contains(Durum) .hs-pill")?.text()?.lowercase()) {
-                "devam ediyor" -> SManga.ONGOING
-                "tamamlandı", "final" -> SManga.COMPLETED
-                else -> SManga.UNKNOWN
+                "devam ediyor" -> SManga.Status.ONGOING
+                "tamamlandı", "final" -> SManga.Status.COMPLETED
+                else -> SManga.Status.UNKNOWN
             }
             description = document.selectFirst(".hs-summary-content")?.text()
         }
@@ -147,7 +146,7 @@ abstract class HolyScans :
                 setUrlWithoutDomain(element.absUrl("href"))
                 val chapterName = element.selectFirst(".ch-title")?.ownText() ?: throw Exception("Bölüm adı bulunamadı")
                 name = if (element.hasClass("ch-locked")) "🔒 $chapterName" else chapterName
-                date_upload = parseRelativeDate(element.selectFirst(".ch-date")?.text() ?: "")
+                dateUpload = parseRelativeDate(element.selectFirst(".ch-date")?.text() ?: "")
             }
         }
 
@@ -157,7 +156,7 @@ abstract class HolyScans :
     // =============================== Pages ===============================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val (chapterUrl, documentHtml) = client.get(getChapterUrl(chapter)).use {
+        val (chapterUrl, documentHtml) = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).use {
             it.request.url.toString() to it.body.string()
         }
 
@@ -183,14 +182,13 @@ abstract class HolyScans :
             .set("X-Requested-With", "XMLHttpRequest")
             .build()
 
-        val dto = client.post("$baseUrl/wp-admin/admin-ajax.php", ajaxHeaders, form).parseAs<PagesResponse>()
+        val dto = client.post("$baseUrl/wp-admin/admin-ajax.php", ajaxHeaders, Fetch.XHR, form).parseAs<PagesResponse>()
         return dto.urls.mapIndexed { i, url ->
             Page(i, url = chapter.url, imageUrl = url)
         }
     }
 
-    override fun imageRequest(page: Page): Request = super.imageRequest(page).newBuilder()
-        .header("Accept", "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5")
+    override fun getImageRequest(page: Page): Request = super.getImageRequest(page).newBuilder()
         .header("Referer", baseUrl + page.url)
         .build()
 
@@ -263,7 +261,11 @@ abstract class HolyScans :
                             .add("rememberme", "forever")
                             .build()
 
-                        val loginRequest = POST("$baseUrl/giris/", headers, form)
+                        val loginRequest = Request.Builder()
+                            .url("$baseUrl/giris/")
+                            .headers(headers.newBuilder().set("Origin", baseUrl).build())
+                            .post(form)
+                            .build()
                         chain.proceed(loginRequest).close()
                     }
                 }

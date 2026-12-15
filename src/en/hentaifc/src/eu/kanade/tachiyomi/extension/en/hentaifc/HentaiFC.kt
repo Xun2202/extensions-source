@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.en.hentaifc
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -30,14 +31,14 @@ abstract class HentaiFC : KeiSource() {
     override fun getChapterUrl(chapter: SChapter): String = "$baseUrl/${chapter.url}"
 
     // The site only publishes a "Latest Updates" listing, so it is served here.
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = if (page == 1) baseUrl else "$baseUrl/page/$page"
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("#book_list .wrap_item").map(::parseEntry)
         return MangasPage(mangas, document.selectFirst("a.next.page-numbers") != null)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         if (page > 1 || query.isBlank()) return MangasPage(emptyList(), false)
@@ -45,18 +46,18 @@ abstract class HentaiFC : KeiSource() {
             .addQueryParameter("search", query)
             .addQueryParameter("search_by", "title")
             .build()
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("#book_list .wrap_item").map(::parseEntry)
         return MangasPage(mangas, false)
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get("$baseUrl/${manga.url}").asJsoup()
+        val document = client.get("$baseUrl/${manga.url}", Fetch.DOCUMENT).asJsoup()
 
         val updatedManga = manga.apply {
             val rawTitle = document.selectFirst("h1.heading")?.text().orEmpty().trim()
@@ -65,14 +66,13 @@ abstract class HentaiFC : KeiSource() {
             author = document.select(".d-cell.value.authors a.author").eachText()
                 .joinToString(", ").ifEmpty { null }
             artist = author
-            genre = document.select(".genres a[href*=/tag/]").eachText()
-                .joinToString(", ").ifEmpty { null }
-            if (thumbnail_url.isNullOrEmpty()) {
-                thumbnail_url = document.selectFirst(".thumbs .wrap_item img")
+            genres = document.select(".genres a[href*=/tag/]").eachText()
+            if (thumbnailUrl.isNullOrEmpty()) {
+                thumbnailUrl = document.selectFirst(".thumbs .wrap_item img")
                     ?.let { it.attr("data-src").ifEmpty { it.attr("src") } }
                     ?.ifEmpty { null }
             }
-            status = SManga.COMPLETED
+            status = SManga.Status.COMPLETED
         }
 
         return SMangaUpdate(updatedManga, parseChapters(document, manga.url))
@@ -91,11 +91,11 @@ abstract class HentaiFC : KeiSource() {
                 SChapter.create().apply {
                     url = href.toHttpUrl().encodedPath.removePrefix("/")
                     name = "Chapter ${number.toInt()}"
-                    chapter_number = number
-                    date_upload = date
+                    chapterNumber = number
+                    dateUpload = date
                 }
             }
-            .sortedByDescending { it.chapter_number }
+            .sortedByDescending { it.chapterNumber }
     }
 
     // The reader page itself is JS-rendered, so page images are read from the
@@ -103,7 +103,7 @@ abstract class HentaiFC : KeiSource() {
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val chapterNumber = chapter.url.substringAfterLast("/c")
         val galleryUrl = chapter.url.substringBeforeLast("/c")
-        return client.get("$baseUrl/$galleryUrl").asJsoup()
+        return client.get("$baseUrl/$galleryUrl", Fetch.DOCUMENT).asJsoup()
             .select(".thumbs .wrap_item")
             .mapNotNull { item ->
                 val href = item.selectFirst("a[href]")?.attr("abs:href")
@@ -124,8 +124,8 @@ abstract class HentaiFC : KeiSource() {
         val rawTitle = link.text().trim()
         check(rawTitle.isNotBlank()) { "Empty title for entry: $url" }
         title = rawTitle
-        thumbnail_url = element.selectFirst(".wrap_img img")?.attr("src")?.ifEmpty { null }
-        genre = element.select(".genres a").eachText().joinToString(", ").ifEmpty { null }
+        thumbnailUrl = element.selectFirst(".wrap_img img")?.attr("src")?.ifEmpty { null }
+        genres = element.select(".genres a").eachText()
     }
 
     private fun parseRelativeDate(text: String?): Long {

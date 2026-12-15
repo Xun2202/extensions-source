@@ -2,15 +2,16 @@ package eu.kanade.tachiyomi.extension.vi.truyenqq
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import kotlinx.serialization.json.JsonElement
 import okhttp3.CacheControl
@@ -27,7 +28,6 @@ import kotlin.time.Duration.Companion.seconds
 
 @Source
 abstract class TruyenQQ : KeiSource() {
-
     override fun OkHttpClient.Builder.configureClient() = apply {
         rateLimit(1, 2.seconds) { it.host == baseUrl.toHttpUrl().host }
     }
@@ -36,18 +36,18 @@ abstract class TruyenQQ : KeiSource() {
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$baseUrl/truyen-yeu-thich" + if (page > 1) "/trang-$page" else ""
 
-        return parseMangaPage(client.get(url))
+        return parseMangaPage(client.get(url, Fetch.DOCUMENT))
     }
 
     // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = "$baseUrl/truyen-moi-cap-nhat" + if (page > 1) "/trang-$page" else ""
 
-        return parseMangaPage(client.get(url))
+        return parseMangaPage(client.get(url, Fetch.DOCUMENT))
     }
 
     // =============================== Search ===============================
@@ -86,7 +86,7 @@ abstract class TruyenQQ : KeiSource() {
             }
         }.build()
 
-        return parseMangaPage(client.get(url))
+        return parseMangaPage(client.get(url, Fetch.DOCUMENT))
     }
 
     private fun parseMangaPage(response: Response): MangasPage {
@@ -96,7 +96,7 @@ abstract class TruyenQQ : KeiSource() {
                 val anchor = element.selectFirst(".book_info .qtip a")!!
                 setUrlWithoutDomain(anchor.attr("href"))
                 title = anchor.text()
-                thumbnail_url = element.selectFirst(".book_avatar img")?.absUrl("src")
+                thumbnailUrl = element.selectFirst(".book_avatar img")?.absUrl("src")
             }
         }
         val hasNextPage = document.selectFirst(".page_redirect > a:nth-last-child(2) > p:not(.active)") != null
@@ -112,20 +112,20 @@ abstract class TruyenQQ : KeiSource() {
             ?: return null
         val mangaPath = "/truyen-tranh/$mangaSlug"
 
-        return parseMangaDetails(client.get("$baseUrl$mangaPath").asJsoup()).apply {
+        return parseMangaDetails(client.get("$baseUrl$mangaPath", Fetch.DOCUMENT).asJsoup()).apply {
             setUrlWithoutDomain(mangaPath)
         }
     }
 
     // =========================== Manga Details ============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(
             parseMangaDetails(document),
             parseChapterList(document),
@@ -137,30 +137,30 @@ abstract class TruyenQQ : KeiSource() {
 
         title = document.select("h1").text()
         author = info.select(".org").joinToString { it.text() }
-        genre = document.select(".list01 li").joinToString { it.text() }
+        genres = document.select(".list01 li").map { it.text() }
         description = document.select(".story-detail-info")
             .joinToString("\n\n") { container ->
                 val blocks = container.select("p")
                 if (blocks.isNotEmpty()) blocks.joinToString("\n\n") { it.wholeText().trim() } else container.wholeText().trim()
             }
 
-        thumbnail_url = document.selectFirst("img[itemprop=image]")?.absUrl("src")
+        thumbnailUrl = document.selectFirst("img[itemprop=image]")?.absUrl("src")
         status = parseStatus(info.select(".status > p:last-child").text())
     }
 
     private fun parseStatus(status: String?) = when {
-        status == null -> SManga.UNKNOWN
-        listOf("Đang Tiến Hành", "Đang Cập Nhật", "Đang Ra").any { status.contains(it, ignoreCase = true) } -> SManga.ONGOING
-        listOf("Hoàn Thành", "Đã Hoàn Thành").any { status.contains(it, ignoreCase = true) } -> SManga.COMPLETED
-        listOf("Tạm Ngưng", "Tạm Hoãn").any { status.contains(it, ignoreCase = true) } -> SManga.ON_HIATUS
-        else -> SManga.UNKNOWN
+        status == null -> SManga.Status.UNKNOWN
+        listOf("Đang Tiến Hành", "Đang Cập Nhật", "Đang Ra").any { status.contains(it, ignoreCase = true) } -> SManga.Status.ONGOING
+        listOf("Hoàn Thành", "Đã Hoàn Thành").any { status.contains(it, ignoreCase = true) } -> SManga.Status.COMPLETED
+        listOf("Tạm Ngưng", "Tạm Hoãn").any { status.contains(it, ignoreCase = true) } -> SManga.Status.ON_HIATUS
+        else -> SManga.Status.UNKNOWN
     }
 
     private fun parseChapterList(document: Document): List<SChapter> = document.select("div.works-chapter-list div.works-chapter-item").map { element ->
         SChapter.create().apply {
             setUrlWithoutDomain(element.selectFirst("a")!!.attr("href"))
             name = element.select("a").text().trim()
-            date_upload = dateFormat.tryParse(element.select(".time-chap").text())
+            dateUpload = dateFormat.tryParse(element.select(".time-chap").text())
         }
     }
 
@@ -175,7 +175,7 @@ abstract class TruyenQQ : KeiSource() {
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val cacheControl = CacheControl.FORCE_NETWORK
-        client.get(getChapterUrl(chapter), cacheControl).use { response ->
+        client.get(getChapterUrl(chapter), Fetch.DOCUMENT, cacheControl).use { response ->
             return response.asJsoup()
                 .select(".page-chapter img:not([src*='stress.gif'])")
                 .mapIndexed { idx, it ->

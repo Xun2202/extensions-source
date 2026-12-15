@@ -1,18 +1,20 @@
 package eu.kanade.tachiyomi.extension.es.lectorxd
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.ratingStars
 import keiyoushi.utils.toJsonElement
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -21,7 +23,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -40,9 +41,6 @@ abstract class LectorXd : KeiSource() {
         request.host == baseUrl.toHttpUrl().host
     }
 
-    // Origin gets a stale Cloudflare cache of series pages
-    override fun Headers.Builder.configureHeaders() = removeAll("Origin")
-
     // ========================================================================
     // FILTROS
     // ========================================================================
@@ -56,7 +54,7 @@ abstract class LectorXd : KeiSource() {
             .addQueryParameter("adult", "all")
             .build()
 
-        return client.get(url).use { response ->
+        return client.get(url, Fetch.DOCUMENT).use { response ->
             val document = response.asJsoup()
             val genres = document
                 .select("#categoryOptions label[data-category-name]")
@@ -222,7 +220,7 @@ abstract class LectorXd : KeiSource() {
     // POPULARES
     // ========================================================================
 
-    override suspend fun getPopularManga(
+    override suspend fun getPopularMangaList(
         page: Int,
     ): MangasPage {
         val url = catalogUrl(
@@ -230,7 +228,7 @@ abstract class LectorXd : KeiSource() {
             defaultOrder = "rating",
         )
 
-        return client.get(url).use { response ->
+        return client.get(url, Fetch.DOCUMENT).use { response ->
             val document = response.asJsoup()
 
             MangasPage(
@@ -244,7 +242,7 @@ abstract class LectorXd : KeiSource() {
     // ÚLTIMAS ACTUALIZACIONES
     // ========================================================================
 
-    override suspend fun getLatestUpdates(
+    override suspend fun getLatestMangaList(
         page: Int,
     ): MangasPage {
         val url = catalogUrl(
@@ -252,7 +250,7 @@ abstract class LectorXd : KeiSource() {
             defaultOrder = "recent",
         )
 
-        return client.get(url).use { response ->
+        return client.get(url, Fetch.DOCUMENT).use { response ->
             val document = response.asJsoup()
 
             MangasPage(
@@ -278,7 +276,7 @@ abstract class LectorXd : KeiSource() {
             defaultOrder = "recent",
         )
 
-        return client.get(url).use { response ->
+        return client.get(url, Fetch.DOCUMENT).use { response ->
             val document = response.asJsoup()
 
             MangasPage(
@@ -313,7 +311,7 @@ abstract class LectorXd : KeiSource() {
                     SManga.create().apply {
                         this.title = it
                         this.url = url
-                        thumbnail_url = card
+                        thumbnailUrl = card
                             .selectFirst(
                                 "img[src], img[data-src], img[data-lazy-src]",
                             )
@@ -359,7 +357,7 @@ abstract class LectorXd : KeiSource() {
     // DETALLES Y CAPÍTULOS
     // ========================================================================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -369,6 +367,7 @@ abstract class LectorXd : KeiSource() {
 
         return client.get(
             mangaUrl.toHttpUrl(),
+            Fetch.DOCUMENT,
         ).use { response ->
             val document = response.asJsoup()
 
@@ -456,9 +455,9 @@ abstract class LectorXd : KeiSource() {
         return SManga.create().apply {
             this.title = title
             this.url = original.url
-            thumbnail_url = cover?.imageUrl() ?: original.thumbnail_url
+            thumbnailUrl = cover?.imageUrl() ?: original.thumbnailUrl
             this.description = description.ifBlank { original.description }
-            genre = parseGenres(document).ifBlank { original.genre }
+            genres = parseGenres(document).ifEmpty { original.genres }
             status = parseStatus(document)
         }
     }
@@ -490,6 +489,7 @@ abstract class LectorXd : KeiSource() {
 
         return client.get(
             chapterUrl.toHttpUrl(),
+            Fetch.DOCUMENT,
         ).use { response ->
             val document = response.asJsoup()
 
@@ -510,7 +510,7 @@ abstract class LectorXd : KeiSource() {
 
     private fun parseGenres(
         document: Document,
-    ): String = document
+    ): List<String> = document
         .select(
             """a[href^="/catalogo?tags="]""",
         )
@@ -528,7 +528,6 @@ abstract class LectorXd : KeiSource() {
             }
         }
         .distinct()
-        .joinToString()
 
     private suspend fun fetchCommunityRating(
         document: Document,
@@ -544,7 +543,7 @@ abstract class LectorXd : KeiSource() {
             .addQueryParameter("id", mangaId)
             .build()
 
-        return client.get(url).use { response ->
+        return client.get(url, Fetch.XHR).use { response ->
             val data = response.body.string()
                 .parseAs<JsonElement>()
                 .jsonObject
@@ -570,11 +569,8 @@ abstract class LectorXd : KeiSource() {
             .setScale(1, RoundingMode.DOWN)
             .toPlainString()
 
-        val filledStars = rating.toInt()
-
         return buildString {
-            append("★".repeat(filledStars))
-            append("☆".repeat(5 - filledStars))
+            append(ratingStars(rating.toDouble(), max = 5))
             append(" ")
             append(ratingText)
             append("/5.0")
@@ -583,7 +579,7 @@ abstract class LectorXd : KeiSource() {
 
     private fun parseStatus(
         document: Document,
-    ): Int {
+    ): SManga.Status {
         val text = document
             .selectFirst("h1")
             ?.parent()
@@ -594,16 +590,16 @@ abstract class LectorXd : KeiSource() {
 
         return when {
             "completado" in text -> {
-                SManga.COMPLETED
+                SManga.Status.COMPLETED
             }
 
             "en emisión" in text ||
                 "en emision" in text -> {
-                SManga.ONGOING
+                SManga.Status.ONGOING
             }
 
             else -> {
-                SManga.UNKNOWN
+                SManga.Status.UNKNOWN
             }
         }
     }

@@ -2,14 +2,15 @@ package eu.kanade.tachiyomi.extension.all.everiaclub
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -40,11 +41,11 @@ abstract class EveriaClub : KeiSource() {
             .ifEmpty { attr("src") }
 
     // ========================= Popular =========================
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val document = client.get(baseUrl).asJsoup()
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val document = client.get(baseUrl, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select(".wli_popular_posts-class li").map { element ->
             SManga.create().apply {
-                thumbnail_url = element.selectFirst("img")?.imgSrc
+                thumbnailUrl = element.selectFirst("img")?.imgSrc
                 title = element.select("h3").text()
                 setUrlWithoutDomain(element.select("h3 > a").attr("abs:href"))
             }
@@ -53,7 +54,7 @@ abstract class EveriaClub : KeiSource() {
     }
 
     // ========================= Latest =========================
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = "$baseUrl/wp-json/wp/v2/posts".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
             .addQueryParameter("per_page", "20")
@@ -63,7 +64,7 @@ abstract class EveriaClub : KeiSource() {
     }
 
     private suspend fun fetchPosts(url: HttpUrl): MangasPage {
-        val response = client.get(url)
+        val response = client.get(url, Fetch.XHR)
         val totalPages = response.header("X-WP-TotalPages")?.toIntOrNull() ?: 0
         val currentPage = url.queryParameter("page")?.toIntOrNull() ?: 0
         val posts = response.parseAs<List<WPPostDto>>()
@@ -71,7 +72,7 @@ abstract class EveriaClub : KeiSource() {
             SManga.create().apply {
                 title = Parser.unescapeEntities(post.title.rendered, false)
                 setUrlWithoutDomain(post.link)
-                thumbnail_url = post.thumbnail
+                thumbnailUrl = post.thumbnail
             }
         }
         return MangasPage(mangas, currentPage < totalPages)
@@ -94,16 +95,16 @@ abstract class EveriaClub : KeiSource() {
                     addPathSegment(page.toString())
                 }
             }.build()
-            return parseHtmlMangasPage(client.get(newUrl).asJsoup())
+            return parseHtmlMangasPage(client.get(newUrl, Fetch.DOCUMENT).asJsoup())
         }
 
         // Post link
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         val manga = SManga.create().apply {
             this.url = url.encodedPath
             title = document.selectFirst(".entry-title")?.text()
                 ?: throw Exception("Title is mandatory")
-            thumbnail_url = document.selectFirst(".entry-content img")?.imgSrc
+            thumbnailUrl = document.selectFirst(".entry-content img")?.imgSrc
         }
         return MangasPage(listOf(manga), false)
     }
@@ -141,30 +142,30 @@ abstract class EveriaClub : KeiSource() {
     }
 
     // ========================= Details =========================
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val response = client.get(getMangaUrl(manga))
+        val response = client.get(getMangaUrl(manga), Fetch.DOCUMENT)
         val responseUrl = response.request.url.toString()
         val document = response.asJsoup()
 
         manga.apply {
             title = document.select(".entry-title").text()
             description = document.select(".entry-title").text()
-            genre = document.select(".post-tags > a").joinToString { it.text() }
-            status = SManga.COMPLETED
+            genres = document.select(".post-tags > a").map { it.text() }
+            status = SManga.Status.COMPLETED
         }
 
         val chapter = SChapter.create().apply {
             val canonicalUrl = document.selectFirst("link[rel=\"canonical\"]")?.attr("href")
                 ?: responseUrl
             setUrlWithoutDomain(canonicalUrl)
-            chapter_number = -2f
+            chapterNumber = -2f
             name = "Gallery"
-            date_upload = getDate(canonicalUrl)
+            dateUpload = getDate(canonicalUrl)
         }
 
         return SMangaUpdate(manga, listOf(chapter))
@@ -173,10 +174,9 @@ abstract class EveriaClub : KeiSource() {
     override val supportsRelatedMangas get() = true
 
     // TODO: After converting the whole extension to use API, we can request list of tags' ID directly then use them to build queries.
-    override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> {
-        val genres = manga.genre?.split(",")?.map { it.trim() } ?: return emptyList()
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> {
         val tags = getFilterList().firstInstanceOrNull<TagGroup>()?.state.orEmpty()
-        return genres.parallelCatchingFlatMap { genre ->
+        return manga.genres.parallelCatchingFlatMap { genre ->
             val tag = tags.firstOrNull { it.name.equals(genre, ignoreCase = true) }
             if (tag != null) {
                 getSearchMangaList(
@@ -198,7 +198,7 @@ abstract class EveriaClub : KeiSource() {
 
     // ========================= Pages =========================
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val pageLinks = document.select(".page-links a.post-page-numbers")
             .map { it.attr("abs:href") }
             .distinct()
@@ -211,7 +211,7 @@ abstract class EveriaClub : KeiSource() {
                 pageLinks.map { url ->
                     async {
                         semaphore.withPermit {
-                            runCatching { client.get(url).asJsoup() }.getOrNull()
+                            runCatching { client.get(url, Fetch.DOCUMENT).asJsoup() }.getOrNull()
                         }
                     }
                 }.awaitAll()
@@ -233,9 +233,9 @@ abstract class EveriaClub : KeiSource() {
     override val supportsFilterFetching get() = true
 
     override suspend fun fetchFilterData(): JsonElement {
-        val categories = client.get("$baseUrl/wp-json/wp/v2/categories?per_page=100&hide_empty=true")
+        val categories = client.get("$baseUrl/wp-json/wp/v2/categories?per_page=100&hide_empty=true", Fetch.XHR)
             .parseAs<List<WPCategoryDto>>()
-        val tags = client.get("$baseUrl/wp-json/wp/v2/tags?per_page=100&hide_empty=true&orderby=count&order=desc")
+        val tags = client.get("$baseUrl/wp-json/wp/v2/tags?per_page=100&hide_empty=true&orderby=count&order=desc", Fetch.XHR)
             .parseAs<List<WPTagDto>>()
         return FilterDataDto(categories, tags).toJsonElement()
     }
@@ -264,7 +264,7 @@ abstract class EveriaClub : KeiSource() {
     private fun parseHtmlMangasPage(document: Document): MangasPage {
         val mangas = document.select("#blog-entries > article, #content > article").map { element ->
             SManga.create().apply {
-                thumbnail_url = element.selectFirst("img")?.imgSrc
+                thumbnailUrl = element.selectFirst("img")?.imgSrc
                 title = element.select(".entry-title").text()
                 setUrlWithoutDomain(element.select(".entry-title > a").attr("abs:href"))
             }

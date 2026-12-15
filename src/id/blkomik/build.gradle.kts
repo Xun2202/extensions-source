@@ -1,0 +1,21 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
+plugins {
+    alias(kei.plugins.extension)
+}
+
+keiyoushi {
+    name = "BLKomik"
+    theme = "wpcomics"
+    versionCode = 0
+    contentWarning = ContentWarning.NSFW
+
+    source {
+        baseUrl = "https://blkomik.net"
+        lang = "id"
+    }
+
+    deeplink {
+        path("/manga/..*")
+    }
+}

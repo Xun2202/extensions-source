@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.en.flamecomics
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.extractNextJs
 import keiyoushi.utils.parseAs
@@ -30,13 +31,13 @@ abstract class FlameComics : KeiSource() {
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(::buildIdOutdatedInterceptor)
         .rateLimit(2, 2.seconds) { it.fragment != THUMBNAIL_FRAGMENT }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val series = fetchBrowseSeries().sortedBy { it.popularityRank ?: Int.MAX_VALUE }
         return MangasPage(series.mapNotNull { it.toSManga() }, false)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val series = client.get(dataUrl { addPathSegment("latest.json") })
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        val series = client.get(dataUrl { addPathSegment("latest.json") }, Fetch.XHR)
             .parseAs<NextDataDto<LatestDto>>().pageProps.allSeries
         return MangasPage(series.mapNotNull { it.toSManga() }, false)
     }
@@ -47,7 +48,7 @@ abstract class FlameComics : KeiSource() {
         return MangasPage(series.mapNotNull { it.toSManga() }, false)
     }
 
-    private suspend fun fetchBrowseSeries(): List<SeriesDto> = client.get(dataUrl { addPathSegment("browse.json") })
+    private suspend fun fetchBrowseSeries(): List<SeriesDto> = client.get(dataUrl { addPathSegment("browse.json") }, Fetch.XHR)
         .parseAs<NextDataDto<BrowseDto>>().pageProps.series
 
     private fun String.normalizeTitle() = SPECIAL_CHARS_REGEX.replace(lowercase(), "")
@@ -56,10 +57,10 @@ abstract class FlameComics : KeiSource() {
         if (url.host != baseUrl.toHttpUrl().host || url.pathSegments.firstOrNull() != "series") return null
         val seriesId = url.pathSegments.getOrNull(1)?.toIntOrNull() ?: return null
         val manga = SManga.create().apply { this.url = "/series/$seriesId" }
-        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -72,6 +73,7 @@ abstract class FlameComics : KeiSource() {
                 addPathSegment("$seriesId.json")
                 addQueryParameter("id", seriesId)
             },
+            Fetch.XHR,
         ).parseAs<NextDataDto<SeriesPageDto>>().pageProps
 
         return SMangaUpdate(
@@ -90,6 +92,7 @@ abstract class FlameComics : KeiSource() {
                 addQueryParameter("id", seriesId)
                 addQueryParameter("token", token)
             },
+            Fetch.XHR,
         ).parseAs<NextDataDto<ChapterPageDto>>().pageProps.chapter.toPages()
     }
 
@@ -99,7 +102,7 @@ abstract class FlameComics : KeiSource() {
 
     private suspend fun dataUrl(path: HttpUrl.Builder.() -> Unit): HttpUrl {
         val id = buildId
-            ?: client.get(baseUrl).asJsoup().extractNextJs<BuildIdDto>()?.buildId?.also { buildId = it }
+            ?: client.get(baseUrl, Fetch.DOCUMENT).asJsoup().extractNextJs<BuildIdDto>()?.buildId?.also { buildId = it }
             ?: throw Exception("Failed to find buildId")
 
         return baseUrl.toHttpUrl().newBuilder()

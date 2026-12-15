@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.all.thelibraryofohara
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.tryParse
 import okhttp3.Headers
@@ -64,8 +65,8 @@ abstract class TheLibraryOfOhara : KeiSource() {
         else -> "#categories-7 ul li.cat-item-693784776, #categories-7 ul li.cat-item-699200615" // Chapter Secrets (multilingual), Return to the Reverie
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val document = client.get(baseUrl).asJsoup()
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val document = client.get(baseUrl, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select(popularMangaSelector()).map { element ->
             SManga.create().apply {
                 title = element.select("a").text()
@@ -77,28 +78,28 @@ abstract class TheLibraryOfOhara : KeiSource() {
 
     // Latest - not supported
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     // Search
 
-    override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage = MangasPage(getPopularManga(1).mangas.filter { it.title.contains(query, ignoreCase = true) }, false)
+    override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage = MangasPage(getPopularMangaList(1).mangas.filter { it.title.contains(query, ignoreCase = true) }, false)
 
     // Details
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val title = document.select("h1.page-title").text().replace("Category: ", "")
 
         val updatedManga = manga.apply {
             this.title = title
-            thumbnail_url = chooseChapterThumbnail(document, title)
+            thumbnailUrl = chooseChapterThumbnail(document, title)
             description = ""
-            status = SManga.ONGOING
+            status = SManga.Status.ONGOING
         }
 
         return SMangaUpdate(
@@ -146,7 +147,7 @@ abstract class TheLibraryOfOhara : KeiSource() {
                 SChapter.create().apply {
                     setUrlWithoutDomain(element.select("a.entry-thumbnail").attr("abs:href"))
                     name = element.select("h2.entry-title a").text()
-                    date_upload = Instant.tryParse(element.select("span.posted-on time").attr("datetime"))
+                    dateUpload = Instant.tryParse(element.select("span.posted-on time").attr("datetime"))
                 }
             }
             if (pageChapters.isEmpty()) {
@@ -161,7 +162,7 @@ abstract class TheLibraryOfOhara : KeiSource() {
             }
 
             val nextUrl = nextLink.attr("abs:href")
-            document = client.get(nextUrl).asJsoup()
+            document = client.get(nextUrl, Fetch.DOCUMENT).asJsoup()
         }
 
         if (allChapters.isNotEmpty() && allChapters[0].name.contains("Reverie")) {
@@ -192,7 +193,7 @@ abstract class TheLibraryOfOhara : KeiSource() {
     // Pages
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         return document.select("div.entry-content").select("a img, img.size-full").mapIndexed { i, img ->
             Page(i, imageUrl = img.attr("data-orig-file"))
         }

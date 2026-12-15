@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.es.platinumlilyscan
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import kotlinx.serialization.json.JsonElement
@@ -16,17 +17,17 @@ import kotlinx.serialization.json.JsonElement
 @Source
 abstract class PlatinumLilyScan : KeiSource() {
 
-    private suspend fun fetchSeries(): List<SeriesDto> = client.get("$baseUrl/api/series").parseAs()
+    private suspend fun fetchSeries(): List<SeriesDto> = client.get("$baseUrl/api/series", Fetch.XHR).parseAs()
 
     // ============================== Popular ===============================
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val sortedSeries = fetchSeries().sortedByDescending { it.bookmarkCount }
 
         return MangasPage(sortedSeries.map { it.toSManga(baseUrl) }, false)
     }
 
     // =============================== Latest ===============================
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val sortedSeries = fetchSeries().sortedByDescending { it.updatedAtMillis }
 
         return MangasPage(sortedSeries.map { it.toSManga(baseUrl) }, false)
@@ -88,14 +89,14 @@ abstract class PlatinumLilyScan : KeiSource() {
     // =========================== Manga Details ============================
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/series/${manga.url}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
         // manga.url is just the slug, so we rebuild the API path here
-        val series = client.get("$baseUrl/api/series/${manga.url}").parseAs<SeriesDto>()
+        val series = client.get("$baseUrl/api/series/${manga.url}", Fetch.XHR).parseAs<SeriesDto>()
 
         // API already returns chapters in order; let the app sort if needed
         val chapterList = series.chapters?.filter { it.id.isNotEmpty() }?.map {
@@ -118,7 +119,7 @@ abstract class PlatinumLilyScan : KeiSource() {
         val seriesSlug = chapter.url.substringBefore("#")
         val chapterId = chapter.url.substringAfter("#")
 
-        val series = client.get("$baseUrl/api/series/$seriesSlug").parseAs<SeriesDto>()
+        val series = client.get("$baseUrl/api/series/$seriesSlug", Fetch.XHR).parseAs<SeriesDto>()
         val seriesChapter = series.chapters?.find { it.id == chapterId }
             ?: throw Exception("Capítulo no encontrado")
 

@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.vi.loppytoon
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -39,11 +40,11 @@ abstract class LoppyToon : KeiSource() {
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage = parseMangaPage(client.get("$baseUrl/the-loai?type=1&sort=views&page=$page").asJsoup())
+    override suspend fun getPopularMangaList(page: Int): MangasPage = parseMangaPage(client.get("$baseUrl/the-loai?type=1&sort=views&page=$page", Fetch.DOCUMENT).asJsoup())
 
     // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = parseMangaPage(client.get("$baseUrl/the-loai?page=$page").asJsoup())
+    override suspend fun getLatestMangaList(page: Int): MangasPage = parseMangaPage(client.get("$baseUrl/the-loai?page=$page", Fetch.DOCUMENT).asJsoup())
 
     private fun parseMangaPage(document: Document): MangasPage {
         val mangaList = document.select("div.story-result-item, div.comic-item").mapNotNull(::mangaFromElement)
@@ -62,7 +63,7 @@ abstract class LoppyToon : KeiSource() {
                 ?.takeIf(String::isNotEmpty)
                 ?: element.selectFirst("img")?.attr("alt")?.takeIf(String::isNotEmpty)
                 ?: return null
-            thumbnail_url = element.selectFirst("a.story-result-cover img, .comic-cover img, img")?.absUrl("src")
+            thumbnailUrl = element.selectFirst("a.story-result-cover img, .comic-cover img, img")?.absUrl("src")
                 ?.normalizeThumbnailUrl()
         }
     }
@@ -90,7 +91,7 @@ abstract class LoppyToon : KeiSource() {
             val url = "$baseUrl/api/search-story".toHttpUrl().newBuilder()
                 .addQueryParameter("keyword", query)
                 .build()
-            val results = client.get(url).parseAs<List<SearchResult>>()
+            val results = client.get(url, Fetch.XHR).parseAs<List<SearchResult>>()
             val mangaList = results.mapNotNull { result ->
                 val mangaUrl = "/truyen/${result.slug}"
                 if (mangaUrl.isNovelUrl()) return@mapNotNull null
@@ -98,7 +99,7 @@ abstract class LoppyToon : KeiSource() {
                 SManga.create().apply {
                     setUrlWithoutDomain(mangaUrl)
                     title = result.title.takeIf(String::isNotEmpty) ?: return@mapNotNull null
-                    thumbnail_url = result.cover?.let { cover ->
+                    thumbnailUrl = result.cover?.let { cover ->
                         if (cover.startsWith("http")) cover else "$baseUrl/storage/$cover"
                     }?.normalizeThumbnailUrl()
                 }
@@ -125,7 +126,7 @@ abstract class LoppyToon : KeiSource() {
             url.addQueryParameter("genres", selectedGenreIds.joinToString(","))
         }
 
-        return parseMangaPage(client.get(url.build()).asJsoup())
+        return parseMangaPage(client.get(url.build(), Fetch.DOCUMENT).asJsoup())
     }
 
     // =============================== Details ==============================
@@ -135,16 +136,16 @@ abstract class LoppyToon : KeiSource() {
         val slug = url.pathSegments.getOrNull(1)?.takeIf(String::isNotEmpty) ?: return null
         if (url.toString().isNovelUrl()) return null
         val manga = SManga.create().apply { setUrlWithoutDomain("/truyen/$slug") }
-        return fetchMangaUpdate(manga, emptyList(), true, false).manga
+        return getMangaUpdate(manga, emptyList(), true, false).manga()
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(
             manga = parseMangaDetails(document, manga),
             chapters = if (fetchChapters) fetchChapterList(document, manga) else chapters,
@@ -155,12 +156,11 @@ abstract class LoppyToon : KeiSource() {
         setUrlWithoutDomain(manga.url)
         title = document.selectFirst("div.info-title h2, h1.manga-title, div.info-title")!!.text()
         author = document.selectFirst(".info-row:has(.info-label:contains(Tác giả)) .info-value, span.meta-label:contains(Tác giả) + *")?.text()
-        genre = document.select(".tags a[href*='/the-loai/'], a[href*='/the-loai/'], .manga-tags a.tag")
+        genres = document.select(".tags a[href*='/the-loai/'], a[href*='/the-loai/'], .manga-tags a.tag")
             .map { it.text().removePrefix("#").trim() }
             .filter { it.isNotEmpty() }
             .distinct()
-            .joinToString()
-        thumbnail_url = document.selectFirst(".info-cover img.main-img, .info-cover img:not(.blur-bg), img.cover-image")
+        thumbnailUrl = document.selectFirst(".info-cover img.main-img, .info-cover img:not(.blur-bg), img.cover-image")
             ?.absUrl("src")?.normalizeThumbnailUrl()
 
         val altName = document.selectFirst("div.other-name p, div.other-name, span.meta-label:contains(Tên khác) + *")?.text()
@@ -176,11 +176,11 @@ abstract class LoppyToon : KeiSource() {
         status = document.selectFirst(".info-row:has(.info-label:contains(Tình trạng)) .info-value, span.meta-label:contains(Tình trạng) + *")
             ?.text()?.lowercase()?.let { statusText ->
                 when {
-                    "ongoing" in statusText || "dang-tien-hanh" in statusText -> SManga.ONGOING
-                    "completed" in statusText || "hoan-thanh" in statusText -> SManga.COMPLETED
-                    else -> SManga.UNKNOWN
+                    "ongoing" in statusText || "dang-tien-hanh" in statusText -> SManga.Status.ONGOING
+                    "completed" in statusText || "hoan-thanh" in statusText -> SManga.Status.COMPLETED
+                    else -> SManga.Status.UNKNOWN
                 }
-            } ?: SManga.UNKNOWN
+            } ?: SManga.Status.UNKNOWN
     }
 
     private suspend fun fetchChapterList(document: Document, manga: SManga): List<SChapter> {
@@ -197,7 +197,7 @@ abstract class LoppyToon : KeiSource() {
                 .addQueryParameter("offset", offset.toString())
                 .addQueryParameter("sortByPosition", "desc")
                 .build()
-            val chapterData = client.get(url).parseAs<ChapterResponse>()
+            val chapterData = client.get(url, Fetch.XHR).parseAs<ChapterResponse>()
             val newChapters = chapterData.html
                 .takeIf(String::isNotBlank)
                 ?.let { parseChapters(Jsoup.parseBodyFragment(it, baseUrl)) }
@@ -221,7 +221,7 @@ abstract class LoppyToon : KeiSource() {
         SChapter.create().apply {
             setUrlWithoutDomain(chapterUrl)
             name = chapterName
-            date_upload = element.selectFirst("span.chapter-date")?.text().toDate()
+            dateUpload = element.selectFirst("span.chapter-date")?.text().toDate()
         }
     }
 
@@ -250,7 +250,7 @@ abstract class LoppyToon : KeiSource() {
 
     // ================================ Pages ===============================
 
-    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter)).asJsoup()
+    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         .select("img.manga-image")
         .mapIndexed { index, element ->
             val imageUrl = element.absUrl("src").ifEmpty { element.absUrl("data-src") }
@@ -262,7 +262,7 @@ abstract class LoppyToon : KeiSource() {
     override val supportsFilterFetching get() = true
 
     override suspend fun fetchFilterData(): JsonElement {
-        val document = client.get("$baseUrl/the-loai?type=1").asJsoup()
+        val document = client.get("$baseUrl/the-loai?type=1", Fetch.DOCUMENT).asJsoup()
         val groups = document.select(".filter-table .frow").mapNotNull { row ->
             val label = row.selectFirst(".flabel")?.text()?.trim() ?: return@mapNotNull null
             val isPhanLoai = label.contains("Phân Loại", ignoreCase = true)
@@ -289,8 +289,8 @@ abstract class LoppyToon : KeiSource() {
 
     override val supportsRelatedMangas get() = true
 
-    override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> {
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val heading = document.select("h2, h3")
             .firstOrNull { it.text().contains("Đề xuất", ignoreCase = true) }
             ?: return emptyList()

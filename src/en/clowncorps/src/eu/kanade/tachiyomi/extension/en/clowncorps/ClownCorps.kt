@@ -7,16 +7,17 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
 import keiyoushi.lib.textinterceptor.TextInterceptor
 import keiyoushi.lib.textinterceptor.TextInterceptorHelper
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
@@ -41,20 +42,20 @@ abstract class ClownCorps :
         title = name
         artist = CREATOR
         author = CREATOR
-        status = SManga.ONGOING
+        status = SManga.Status.ONGOING
         initialized = true
         // Image and description from: https://clowncorps.net/about/
-        thumbnail_url = "$baseUrl/wp-content/uploads/2022/11/clowns41.jpg"
+        thumbnailUrl = "$baseUrl/wp-content/uploads/2022/11/clowns41.jpg"
         description = "Clown Corps is a comic about crime-fighting clowns.\n" +
             "It's pronounced \"core.\" Like marine corps."
         url = "/comic"
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = MangasPage(listOf(getManga()), hasNextPage = false)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = MangasPage(listOf(getManga()), hasNextPage = false)
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
-    override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage = getPopularManga(page)
+    override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage = getPopularMangaList(page)
 
     @Serializable
     class SerializableChapter(val fullLink: String, val name: String, val dateUpload: Long) {
@@ -62,7 +63,7 @@ abstract class ClownCorps :
         override fun equals(other: Any?) = other is SerializableChapter && fullLink == other.fullLink
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -71,7 +72,7 @@ abstract class ClownCorps :
         if (!fetchChapters) return SMangaUpdate(getManga(), chapters)
 
         // The total number of webpages with chapters on them
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val currentPageIndicator = document.select("#paginav li.paginav-pages").text()
         val totalWebpageCount = currentPageIndicator.split(" ").last().toInt()
 
@@ -94,7 +95,7 @@ abstract class ClownCorps :
                 SChapter.create().apply {
                     setUrlWithoutDomain(chapter.fullLink)
                     name = chapter.name
-                    date_upload = chapter.dateUpload
+                    dateUpload = chapter.dateUpload
                 }
             }
 
@@ -108,7 +109,7 @@ abstract class ClownCorps :
 
     private suspend fun fetchChapterWebpage(webpageIndex: Int): Document {
         val url = "$baseUrl/comic/page/$webpageIndex/"
-        return client.get(url).asJsoup()
+        return client.get(url, Fetch.DOCUMENT).asJsoup()
     }
 
     private fun extractChapters(document: Document): List<SerializableChapter> {
@@ -129,7 +130,7 @@ abstract class ClownCorps :
         .toFormatter(Locale.ENGLISH)
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val doc = client.get(getChapterUrl(chapter)).asJsoup()
+        val doc = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val pages = mutableListOf<Page>()
 
         val image = doc.selectFirst("#comic img") ?: return pages

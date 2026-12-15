@@ -1,17 +1,16 @@
 package eu.kanade.tachiyomi.extension.ja.nicovideoseiga
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.parseAs
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -22,7 +21,6 @@ import kotlin.experimental.xor
 
 @Source
 abstract class NicovideoSeiga : KeiSource() {
-
     override val supportsLatest: Boolean = false
 
     override fun OkHttpClient.Builder.configureClient() = addInterceptor(::imageIntercept)
@@ -31,9 +29,9 @@ abstract class NicovideoSeiga : KeiSource() {
 
     // ============================== Popular ==============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         // This is the only API call that doesn't use the API url
-        val mangas = client.get("$baseUrl/manga/ajax/ranking?span=total&category=all&page=$page")
+        val mangas = client.get("$baseUrl/manga/ajax/ranking?span=total&category=all&page=$page", Fetch.XHR)
             .parseAs<List<PopularManga>>()
 
         // The api call allows a maximum of 5 pages
@@ -45,41 +43,40 @@ abstract class NicovideoSeiga : KeiSource() {
 
     // ============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     // ============================== Search ===============================
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
-        val r = client.get("$apiUrl/contents?mode=keyword&sort=score&q=$query&limit=20&offset=${(page - 1) * 20}")
+        val r = client.get("$apiUrl/contents?mode=keyword&sort=score&q=$query&limit=20&offset=${(page - 1) * 20}", Fetch.XHR)
             .parseAs<ApiResponse<Manga>>()
         return MangasPage(r.data.result.map { it.toSManga() }, r.data.extra?.hasNext == true)
     }
 
     // ============================== Details ==============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val details = async {
-            if (!fetchDetails) return@async manga
-            client.get("$apiUrl/contents/${manga.url}").parseAs<ApiResponse<Manga>>()
+    ): SMangaUpdate = SMangaUpdate(
+        manga = details@{
+            if (!fetchDetails) return@details manga
+            client.get("$apiUrl/contents/${manga.url}", Fetch.XHR).parseAs<ApiResponse<Manga>>()
                 .data.result.first().toSManga()
-        }
-        val chapterList = async {
-            if (!fetchChapters) return@async chapters
-            client.get("$apiUrl/contents/${manga.url}/episodes").parseAs<ApiResponse<Chapter>>()
+        },
+        chapters = chapterList@{
+            if (!fetchChapters) return@chapterList chapters
+            client.get("$apiUrl/contents/${manga.url}/episodes", Fetch.XHR).parseAs<ApiResponse<Chapter>>()
                 .data.result
                 // Chapter is unpublished by publishers from Niconico
                 // Either due to licensing issues or the publisher is withholding the chapter from selling
                 .filter { it.ownership.sellStatus != "publication_finished" }
                 .map { it.toSChapter() }
-                .sortedByDescending { it.chapter_number }
-        }
-        SMangaUpdate(details.await(), chapterList.await())
-    }
+                .sortedByDescending { it.chapterNumber }
+        },
+    )
 
     override fun getMangaUrl(manga: SManga): String {
         // Return functionality to WebView
@@ -93,7 +90,7 @@ abstract class NicovideoSeiga : KeiSource() {
     // =============================== Pages ===============================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val response = client.get("$apiUrl/episodes/${chapter.url}/frames?enable_webp=true", ensureSuccess = false)
+        val response = client.get("$apiUrl/episodes/${chapter.url}/frames?enable_webp=true", Fetch.XHR, ensureSuccess = false)
         // Nicovideo refuses to serve pages without login only if you are on desktop (Supposedly to provide danmaku)
         // There's no login requirement on the mobile version of the website
         return when (response.code) {
@@ -105,7 +102,7 @@ abstract class NicovideoSeiga : KeiSource() {
                     .followRedirects(false)
                     .followSslRedirects(false)
                     .build()
-                    .get("https://account.nicovideo.jp/api/public/v2/user.json", ensureSuccess = false)
+                    .get("https://account.nicovideo.jp/api/public/v2/user.json", Fetch.XHR, ensureSuccess = false)
                     .use { it.code }
                 when (loginCode) {
                     // User needs to purchase the chapter on the official mobile app
@@ -135,9 +132,9 @@ abstract class NicovideoSeiga : KeiSource() {
         }
     }
 
-    override fun imageRequest(page: Page): Request {
+    override fun getImageRequest(page: Page): Request {
         // Headers are required to avoid cache miss from server side
-        return super.imageRequest(page).newBuilder()
+        return super.getImageRequest(page).newBuilder()
             .header("accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
             .header("pragma", "no-cache")
             .header("cache-control", "no-cache")

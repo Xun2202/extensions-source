@@ -2,15 +2,16 @@ package eu.kanade.tachiyomi.extension.ru.acomics
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.addCookie
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -32,10 +33,10 @@ abstract class AComics : KeiSource() {
     }
 
     // ============================== Popular ===============================
-    override suspend fun getPopularManga(page: Int): MangasPage = makeCatalogRequest("subscr_count", page)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = makeCatalogRequest("subscr_count", page)
 
     // ============================== Latest ===============================
-    override suspend fun getLatestUpdates(page: Int): MangasPage = makeCatalogRequest("last_update", page)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = makeCatalogRequest("last_update", page)
 
     // ============================== Search ===============================
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage = makeCatalogRequest("subscr_count", page, query, filters)
@@ -78,11 +79,11 @@ abstract class AComics : KeiSource() {
             if (page > 1) addQueryParameter("skip", ((page - 1) * 10).toString())
         }.build()
 
-        return client.get(url).use { response ->
+        return client.get(url, Fetch.DOCUMENT).use { response ->
             val document = response.asJsoup()
             val mangas = document.select("section.serial-card").map { element ->
                 SManga.create().apply {
-                    thumbnail_url = element.selectFirst("a > img")?.absUrl("data-real-src")
+                    thumbnailUrl = element.selectFirst("a > img")?.absUrl("data-real-src")
                     element.selectFirst("h2 > a")!!.run {
                         setUrlWithoutDomain(attr("href") + "/about")
                         title = text()
@@ -98,13 +99,13 @@ abstract class AComics : KeiSource() {
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? = null
 
     // =========================== Manga ============================
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val data = client.get(getMangaUrl(manga)).asJsoup()
+        val data = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val newManga = mangaDetailsParse(data)
         val newChapters = chapterListParse(data, manga.url)
 
@@ -116,10 +117,10 @@ abstract class AComics : KeiSource() {
         val article = document.selectFirst("article.common-article")!!
         with(article) {
             title = selectFirst(".page-header-with-menu h1")!!.text()
-            genre = select("p.serial-about-badges a.category").joinToString { it.text() }
+            genres = select("p.serial-about-badges a.category").map { it.text() }
             author = select("p.serial-about-authors a, p:contains(Автор оригинала)").joinToString { it.ownText().trim() }
             description = selectFirst("section.serial-about-text")?.text()
-            status = if (selectFirst("p.serial-about-badges span.completed") != null) SManga.COMPLETED else SManga.ONGOING
+            status = if (selectFirst("p.serial-about-badges span.completed") != null) SManga.Status.COMPLETED else SManga.Status.ONGOING
         }
     }
 
@@ -134,7 +135,7 @@ abstract class AComics : KeiSource() {
 
         return (count downTo 1).map {
             SChapter.create().apply {
-                chapter_number = it.toFloat()
+                chapterNumber = it.toFloat()
                 name = it.toString()
                 setUrlWithoutDomain("$comicPath/$it")
             }
@@ -143,7 +144,7 @@ abstract class AComics : KeiSource() {
 
     // =============================== Pages ================================
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val imageElement = document.selectFirst("img.issue")!!
         return listOf(Page(0, imageUrl = imageElement.absUrl("src")))
     }
@@ -152,7 +153,7 @@ abstract class AComics : KeiSource() {
     override val supportsFilterFetching = true
 
     override suspend fun fetchFilterData(): JsonElement {
-        val data = client.get("$baseUrl/comics").asJsoup()
+        val data = client.get("$baseUrl/comics", Fetch.DOCUMENT).asJsoup()
         return Dto(
             categories = data.getFilter("categories"),
             ageRatings = data.getFilter("age-ratings"),

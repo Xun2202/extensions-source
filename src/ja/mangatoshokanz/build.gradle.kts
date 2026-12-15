@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "Manga Toshokan Z"
-    versionCode = 0
+    versionCode = 2
     contentWarning = ContentWarning.SAFE
-    libVersion = "1.6"
 
     source {
         name = "マンガ図書館Z"

@@ -1,7 +1,8 @@
 package eu.kanade.tachiyomi.extension.all.yskcomics
 
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.utils.ratingStars
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNames
@@ -36,22 +37,9 @@ class NamedEntity(
 
 private fun getRatingString(rate: String, rateCount: Int): String {
     val ratingValue = rate.toDoubleOrNull() ?: 0.0
-    val ratingStar = when {
-        ratingValue >= 4.75 -> "★★★★★"
-        ratingValue >= 4.25 -> "★★★★✬"
-        ratingValue >= 3.75 -> "★★★★☆"
-        ratingValue >= 3.25 -> "★★★✬☆"
-        ratingValue >= 2.75 -> "★★★☆☆"
-        ratingValue >= 2.25 -> "★★✬☆☆"
-        ratingValue >= 1.75 -> "★★☆☆☆"
-        ratingValue >= 1.25 -> "★✬☆☆☆"
-        ratingValue >= 0.75 -> "★☆☆☆☆"
-        ratingValue >= 0.25 -> "✬☆☆☆☆"
-        else -> "☆☆☆☆☆"
-    }
     return if (ratingValue > 0.0) {
         buildString {
-            append("$ratingStar $rate")
+            append("${ratingStars(ratingValue, max = 5)} $rate")
             if (rateCount > 0) {
                 append(" ($rateCount)")
             }
@@ -93,9 +81,9 @@ class MangaPopularRaw(
                 .trim()
             append(plainText)
         }
-        genre = genres.joinToString { it.name }
-        status = SManga.UNKNOWN
-        thumbnail_url = image
+        genres = this@MangaPopularRaw.genres.map { it.name }
+        status = SManga.Status.UNKNOWN
+        thumbnailUrl = image
     }
 }
 
@@ -120,9 +108,9 @@ class MangaLatestRaw(
             }
             trimEnd()
         }
-        genre = genres.joinToString { it.name }
-        status = SManga.UNKNOWN
-        thumbnail_url = image
+        genres = this@MangaLatestRaw.genres.map { it.name }
+        status = SManga.Status.UNKNOWN
+        thumbnailUrl = image
     }
 }
 
@@ -135,8 +123,8 @@ class MangaSearchRaw(
     fun toSManga(lang: String) = SManga.create().apply {
         url = "/$lang/comic/$slug"
         title = fullName
-        status = SManga.UNKNOWN
-        thumbnail_url = image
+        status = SManga.Status.UNKNOWN
+        thumbnailUrl = image
     }
 }
 
@@ -190,13 +178,13 @@ class DetailsRaw(
                 .trim()
             append(plainText)
         }
-        genre = genres.joinToString { it.name }
+        genres = this@DetailsRaw.genres.map { it.name }
         status = when (this@DetailsRaw.status) {
-            "ongoing" -> SManga.ONGOING
-            "completed" -> SManga.COMPLETED
-            else -> SManga.UNKNOWN
+            "ongoing" -> SManga.Status.ONGOING
+            "completed" -> SManga.Status.COMPLETED
+            else -> SManga.Status.UNKNOWN
         }
-        thumbnail_url = image
+        thumbnailUrl = image
     }
 }
 

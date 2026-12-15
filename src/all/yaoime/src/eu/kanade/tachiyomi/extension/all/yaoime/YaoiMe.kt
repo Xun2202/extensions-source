@@ -5,14 +5,15 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.aesDecrypt
 import keiyoushi.utils.aesGcm
 import keiyoushi.utils.asJsoup
@@ -45,9 +46,9 @@ abstract class YaoiMe :
 
     private val siteLang get() = lang.lowercase()
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getSearchMangaList(page, "", SortFilter.POPULAR)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getSearchMangaList(page, "", SortFilter.POPULAR)
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getSearchMangaList(page, "", SortFilter.LATEST)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getSearchMangaList(page, "", SortFilter.LATEST)
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val url = "$baseUrl/browse".toHttpUrl().newBuilder().apply {
@@ -72,13 +73,13 @@ abstract class YaoiMe :
             if (page > 1) addQueryParameter("page", page.toString())
         }.build()
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         val covers = document.select("a.tile").associate { it.attr("href") to it.selectFirst("img")?.coverUrl() }
         val mangas = document.select("a.card-title").map { link ->
             SManga.create().apply {
                 this.url = link.absUrl("href").toSeriesId()
                 title = link.attr("title")
-                thumbnail_url = covers[link.attr("href")]
+                thumbnailUrl = covers[link.attr("href")]
             }
         }
         return MangasPage(mangas, document.selectFirst("nav a:containsOwn(Next)") != null)
@@ -92,16 +93,16 @@ abstract class YaoiMe :
         if (url.host != baseUrl.toHttpUrl().host) return null
         if (url.pathSegments.firstOrNull() !in setOf("series", "chapter")) return null
         val id = url.pathSegments.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: return null
-        return client.get("$baseUrl/series/$id").asJsoup().toSManga()
+        return client.get("$baseUrl/series/$id", Fetch.DOCUMENT).asJsoup().toSManga()
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         if (!fetchChapters) return SMangaUpdate(document.toSManga(), chapters)
 
         val chapterList = document.extractNextJs<ChapterListDto>()?.let { list ->
@@ -118,7 +119,7 @@ abstract class YaoiMe :
             .first { it.type == "ComicSeries" }
         url = series.url!!.toSeriesId()
         title = series.name!!
-        thumbnail_url = series.image?.withoutQuery()
+        thumbnailUrl = series.image?.withoutQuery()
 
         val authors = mutableListOf<String>()
         val artists = mutableListOf<String>()
@@ -136,13 +137,13 @@ abstract class YaoiMe :
         author = authors.joinToString().ifEmpty { null }
         artist = artists.joinToString().ifEmpty { null }
 
-        genre = select("a[href^=/genre/], a[href^=/tag/]").joinToString { it.text() }
+        genres = select("a[href^=/genre/], a[href^=/tag/]").map { it.text() }
         status = when (selectFirst("dt:containsOwn(Status) + dd")?.text()?.lowercase()) {
-            "completed" -> SManga.COMPLETED
-            "releasing" -> SManga.ONGOING
-            "hiatus" -> SManga.ON_HIATUS
-            "cancelled" -> SManga.CANCELLED
-            else -> SManga.UNKNOWN
+            "completed" -> SManga.Status.COMPLETED
+            "releasing" -> SManga.Status.ONGOING
+            "hiatus" -> SManga.Status.ON_HIATUS
+            "cancelled" -> SManga.Status.CANCELLED
+            else -> SManga.Status.UNKNOWN
         }
 
         val altTitles = series.alternateName
@@ -163,13 +164,13 @@ abstract class YaoiMe :
         initialized = true
     }
 
-    override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> = client.get(getMangaUrl(manga)).asJsoup()
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         .select("main a[title][href^=/series/]")
         .map { link ->
             SManga.create().apply {
                 url = link.absUrl("href").toSeriesId()
                 title = link.attr("title")
-                thumbnail_url = link.selectFirst("img")?.coverUrl()
+                thumbnailUrl = link.selectFirst("img")?.coverUrl()
             }
         }
         .filter { it.url != manga.url }
@@ -194,7 +195,7 @@ abstract class YaoiMe :
             .set("x-yf-t", time)
             .set("x-yf-s", Base64.encodeToString(signature, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP))
             .build()
-        return client.get("$baseUrl$path", signedHeaders).parseAs<ReaderDto>().chapter
+        return client.get("$baseUrl$path", signedHeaders, Fetch.XHR).parseAs<ReaderDto>().chapter
     }
 
     private fun unseal(sealed: String): List<String> {
@@ -213,7 +214,7 @@ abstract class YaoiMe :
 
     override fun getChapterUrl(chapter: SChapter): String = "$baseUrl/chapter/${chapter.memo[MEMO_SOURCE]!!.int}/${chapter.url}"
 
-    override suspend fun fetchFilterData(): JsonElement = client.get("$baseUrl/browse").asJsoup()
+    override suspend fun fetchFilterData(): JsonElement = client.get("$baseUrl/browse", Fetch.DOCUMENT).asJsoup()
         .extractNextJs<FilterDataDto>()!!
         .toJsonElement()
 

@@ -2,19 +2,18 @@ package eu.kanade.tachiyomi.extension.all.mangapluscreators
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParseDate
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -34,9 +33,9 @@ abstract class MangaPlusCreators : KeiSource() {
     override fun Headers.Builder.configureHeaders(): Headers.Builder = set("User-Agent", USER_AGENT)
 
     // POPULAR Section
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val popularUrl = "$baseUrl/titles/popular/?p=m&l=$lang".toHttpUrl()
-        return parseMangasPageFromElement(client.get(popularUrl), "div.item-recent")
+        return parseMangasPageFromElement(client.get(popularUrl, Fetch.DOCUMENT), "div.item-recent")
     }
 
     private fun parseMangasPageFromElement(response: Response, selector: String): MangasPage {
@@ -54,20 +53,20 @@ abstract class MangaPlusCreators : KeiSource() {
         val titleContentId = titleThumbnailUrl.toHttpUrl().pathSegments[2]
         return SManga.create().apply {
             title = element.selectFirst(".title-area .title")!!.text()
-            thumbnail_url = titleThumbnailUrl
+            thumbnailUrl = titleThumbnailUrl
             setUrlWithoutDomain("/titles/$titleContentId")
         }
     }
 
     // LATEST Section
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val apiUrl = "$apiUrl/titles/recent/".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
             .addQueryParameter("l", lang)
             .addQueryParameter("t", "episode")
             .build()
 
-        val result = client.get(apiUrl).parseAs<MpcResponse>()
+        val result = client.get(apiUrl, Fetch.XHR).parseAs<MpcResponse>()
 
         val titles = result.titles.orEmpty().map { title -> title.toSManga() }
 
@@ -80,7 +79,7 @@ abstract class MangaPlusCreators : KeiSource() {
         val mAuthor = this.author.name // TODO: maybe not required
         return SManga.create().apply {
             title = mTitle
-            thumbnail_url = thumbnail
+            thumbnailUrl = thumbnail
             setUrlWithoutDomain("/titles/${latestEpisode.titleConnectId}")
             author = mAuthor
         }
@@ -99,21 +98,21 @@ abstract class MangaPlusCreators : KeiSource() {
         val id = url.pathSegments[idIndex]
         return when (url.pathSegments[pathIndex]) {
             "episodes" -> {
-                val result = client.get("$baseUrl/episodes/$id").asJsoup()
+                val result = client.get("$baseUrl/episodes/$id", Fetch.DOCUMENT).asJsoup()
                 val readerElement = result.selectFirst("div[react=viewer]")!!
                 val dataTitle = readerElement.attr("data-title")
                 val dataTitleResult = dataTitle.parseAs<MpcReaderDataTitle>()
                 MangasPage(listOf(dataTitleResult.toSManga()), false)
             }
             "authors" -> {
-                val result = client.get("$baseUrl/authors/$id").asJsoup()
+                val result = client.get("$baseUrl/authors/$id", Fetch.DOCUMENT).asJsoup()
                 val elements = result.select("#works .manga-list li .md\\:block")
                 val smangas = elements.map { element ->
                     val titleThumbnailUrl = element.selectFirst(".image-area img")!!.attr("src")
                     val titleContentId = titleThumbnailUrl.toHttpUrl().pathSegments[2]
                     SManga.create().apply {
                         title = element.selectFirst("p.text-white")!!.text().toString()
-                        thumbnail_url = titleThumbnailUrl
+                        thumbnailUrl = titleThumbnailUrl
                         setUrlWithoutDomain("/titles/$titleContentId")
                     }
                 }
@@ -121,11 +120,11 @@ abstract class MangaPlusCreators : KeiSource() {
             }
             "titles" -> {
                 val titleUrl = "$baseUrl/titles/$id"
-                val result = client.get(titleUrl).asJsoup()
+                val result = client.get(titleUrl, Fetch.DOCUMENT).asJsoup()
                 val bookBox = result.selectFirst(".book-box")!!
                 val title = SManga.create().apply {
                     title = bookBox.selectFirst("div.title")!!.text()
-                    thumbnail_url = bookBox.selectFirst("div.cover img")!!.attr("data-src")
+                    thumbnailUrl = bookBox.selectFirst("div.cover img")!!.attr("data-src")
                     setUrlWithoutDomain(titleUrl)
                 }
                 MangasPage(listOf(title), false)
@@ -143,7 +142,7 @@ abstract class MangaPlusCreators : KeiSource() {
                 .addQueryParameter("lang", lang)
                 .build()
 
-            return parseMangasPageFromElement(client.get(searchUrl), "div.item-search")
+            return parseMangasPageFromElement(client.get(searchUrl, Fetch.DOCUMENT), "div.item-search")
         }
 
         // nothing to search, filters active -> browsing /genres instead
@@ -167,34 +166,28 @@ abstract class MangaPlusCreators : KeiSource() {
                 }
             }.build()
 
-        return parseMangasPageFromElement(client.get(genreUrl), "div.item-recent")
+        return parseMangasPageFromElement(client.get(genreUrl, Fetch.DOCUMENT), "div.item-recent")
     }
 
     private fun MpcReaderDataTitle.toSManga(): SManga {
         val mTitle = title
         return SManga.create().apply {
             title = mTitle
-            thumbnail_url = thumbnail
+            thumbnailUrl = thumbnail
             setUrlWithoutDomain("/titles/$contentsId")
         }
     }
 
     // MANGA Section
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val details = async {
-            if (fetchDetails) mangaDetailsParse(client.get(getMangaUrl(manga)).asJsoup()) else manga
-        }
-        val chapterList = async {
-            if (fetchChapters) getChapterList(manga) else chapters
-        }
-
-        SMangaUpdate(details.await(), chapterList.await())
-    }
+    ): SMangaUpdate = SMangaUpdate(
+        manga = { if (fetchDetails) mangaDetailsParse(client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()) else manga },
+        chapters = { if (fetchChapters) getChapterList(manga) else chapters },
+    )
 
     private fun mangaDetailsParse(result: Document): SManga {
         val bookBox = result.selectFirst(".book-box")!!
@@ -205,27 +198,27 @@ abstract class MangaPlusCreators : KeiSource() {
             description = bookBox.select("div.summary p")
                 .joinToString("\n\n") { it.text() }
             status = when (bookBox.selectFirst("div.book-submit-type")!!.text()) {
-                "Series" -> SManga.ONGOING
-                "One-shot" -> SManga.COMPLETED
-                else -> SManga.UNKNOWN
+                "Series" -> SManga.Status.ONGOING
+                "One-shot" -> SManga.Status.COMPLETED
+                else -> SManga.Status.UNKNOWN
             }
-            genre = bookBox.select("div.genre-area div.tag-genre")
-                .joinToString(", ") { it.text() }
-            thumbnail_url = bookBox.selectFirst("div.cover img")!!.attr("data-src")
+            genres = bookBox.select("div.genre-area div.tag-genre")
+                .map { it.text() }
+            thumbnailUrl = bookBox.selectFirst("div.cover img")!!.attr("data-src")
         }
     }
 
     // CHAPTER Section
     private suspend fun getChapterList(manga: SManga): List<SChapter> {
         val titleContentId = (baseUrl + manga.url).toHttpUrl().pathSegments[1]
-        val chapterListResponse = chapterListPageParse(client.get(chapterListPageUrl(1, titleContentId)))
+        val chapterListResponse = chapterListPageParse(client.get(chapterListPageUrl(1, titleContentId), Fetch.DOCUMENT))
         val chapterListResult = chapterListResponse.chapters.toMutableList()
 
         var hasNextPage = chapterListResponse.hasNextPage
         var page = 1
         while (hasNextPage) {
             page += 1
-            val nextPageResult = chapterListPageParse(client.get(chapterListPageUrl(page, titleContentId)))
+            val nextPageResult = chapterListPageParse(client.get(chapterListPageUrl(page, titleContentId), Fetch.DOCUMENT))
             if (nextPageResult.chapters.isEmpty()) {
                 break
             }
@@ -257,9 +250,9 @@ abstract class MangaPlusCreators : KeiSource() {
         val chapterNumber = chapterNumberElement.substringAfter("#").toFloatOrNull()
         return SChapter.create().apply {
             setUrlWithoutDomain("/episodes/$episode")
-            date_upload = CHAPTER_DATE_FORMAT.tryParseDate(latestUpdatedDate)
+            dateUpload = CHAPTER_DATE_FORMAT.tryParseDate(latestUpdatedDate)
             name = chapterNumberElement
-            chapter_number = if (chapterNumberElement == "One-shot") {
+            this.chapterNumber = if (chapterNumberElement == "One-shot") {
                 0F
             } else {
                 chapterNumber ?: -1F
@@ -270,7 +263,7 @@ abstract class MangaPlusCreators : KeiSource() {
     // PAGES & IMAGES Section
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val refererUrl = getChapterUrl(chapter)
-        val result = client.get(refererUrl).asJsoup()
+        val result = client.get(refererUrl, Fetch.DOCUMENT).asJsoup()
         val readerElement = result.selectFirst("div[react=viewer]")!!
         val dataPages = readerElement.attr("data-pages")
         return dataPages.parseAs<MpcReaderDataPages>().pc.map { page ->
@@ -278,8 +271,7 @@ abstract class MangaPlusCreators : KeiSource() {
         }
     }
 
-    override fun imageRequest(page: Page): Request = super.imageRequest(page).newBuilder()
-        .removeHeader("Origin")
+    override fun getImageRequest(page: Page): Request = super.getImageRequest(page).newBuilder()
         .header("Referer", page.url)
         .build()
 

@@ -2,15 +2,16 @@ package eu.kanade.tachiyomi.extension.id.komiknextgonline
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
-import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.source.model.UpdateStrategy
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.tryParse
@@ -26,15 +27,15 @@ abstract class KomikNextGOnline : KeiSource() {
 
     // ======================== Popular ========================
     // The redesigned home page no longer lists comics, the comic archive only has covers
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val document = client.get("$baseUrl/comic/page/$page/").asJsoup()
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val document = client.get("$baseUrl/comic/page/$page/", Fetch.DOCUMENT).asJsoup()
 
         val mangas = document.select("span.comic-thumbnail-wrapper").map { element ->
             SManga.create().apply {
                 val image = element.selectFirst("img")!!
                 title = image.attr("alt").replace(COVER_SUFFIX_REGEX, "")
                 setUrlWithoutDomain(element.selectFirst("a")!!.attr("abs:href"))
-                thumbnail_url = image.attr("abs:src")
+                thumbnailUrl = image.attr("abs:src")
             }
         }
         val hasNextPage = document.selectFirst(".nav-previous a") != null
@@ -46,11 +47,11 @@ abstract class KomikNextGOnline : KeiSource() {
         val titleElement = element.selectFirst(".comic-title, .entry-title")!!
         title = titleElement.text().replace(TITLE_PREFIX_REGEX, "")
         setUrlWithoutDomain(element.selectFirst("a")!!.attr("abs:href"))
-        thumbnail_url = element.selectFirst("img")?.attr("abs:src")
+        thumbnailUrl = element.selectFirst("img")?.attr("abs:src")
     }
 
     // ======================== Latest ========================
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     // ======================== Search ========================
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -77,7 +78,7 @@ abstract class KomikNextGOnline : KeiSource() {
             }.build()
         }
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
 
         val mangas = document.select("#left-content ul#comic-list li.comic, #left-content article.comic").map(::mangaFromElement)
         val hasNextPage = document.selectFirst("a.next.page-numbers") != null
@@ -86,26 +87,26 @@ abstract class KomikNextGOnline : KeiSource() {
     }
 
     // ======================== Details ========================
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         val details = SManga.create().apply {
             title = document.selectFirst("meta[property=\"og:title\"]")!!.attr("content").substringBefore(" - ")
             description = document.selectFirst("meta[property=\"og:description\"]")?.attr("content")
-            status = SManga.COMPLETED
-            update_strategy = UpdateStrategy.ONLY_FETCH_ONCE
-            thumbnail_url = document.selectFirst("meta[property=\"og:image\"]")?.attr("abs:content")
+            status = SManga.Status.COMPLETED
+            updateStrategy = UpdateStrategy.ONLY_FETCH_ONCE
+            thumbnailUrl = document.selectFirst("meta[property=\"og:image\"]")?.attr("abs:content")
         }
 
         val chapter = SChapter.create().apply {
             setUrlWithoutDomain(document.selectFirst("meta[property=\"og:url\"]")!!.attr("abs:content"))
             name = "Chapter 1"
-            date_upload = Instant.tryParse(
+            dateUpload = Instant.tryParse(
                 document.selectFirst("meta[property=\"article:published_time\"]")?.attr("content"),
             )
         }
@@ -115,7 +116,7 @@ abstract class KomikNextGOnline : KeiSource() {
 
     // ======================== Pages ========================
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
 
         return document.select("div#spliced-comic img").mapIndexed { i, element ->
             Page(i, imageUrl = element.attr("abs:src"))

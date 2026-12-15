@@ -5,24 +5,24 @@ import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.extractNextJs
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.int
 import keiyoushi.utils.intOrNull
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.ratingStars
 import keiyoushi.utils.textOrNull
 import keiyoushi.utils.toJsonElement
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -30,7 +30,6 @@ import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
-import kotlin.math.roundToInt
 
 @Source
 abstract class WebtoonClub :
@@ -39,9 +38,9 @@ abstract class WebtoonClub :
 
     private val preferences by getPreferencesLazy()
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getSearchManga(page, "", FilterList(SortFilter("popular"), RatingFilter(preferences.rating)))
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter("popular"), RatingFilter(preferences.rating)))
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getSearchManga(page, "", FilterList(SortFilter("latest"), RatingFilter(preferences.rating)))
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter("latest"), RatingFilter(preferences.rating)))
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val url = "$baseUrl/webtoons".toHttpUrl().newBuilder().apply {
@@ -54,13 +53,13 @@ abstract class WebtoonClub :
     }
 
     private suspend fun getCards(listUrl: HttpUrl): MangasPage {
-        val document = client.get(listUrl).asJsoup()
+        val document = client.get(listUrl, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("a[href^=/webtoon/]:has(img[data-cover])").map { element ->
             SManga.create().apply {
                 this.url = element.absUrl("href").toHttpUrl().pathSegments[1]
                 title = element.selectFirst("h3")!!.text()
                 // The srcset's last entry is the full-size cover the series page shows
-                thumbnail_url = element.selectFirst("img[data-cover]")?.attr("srcset")?.substringAfterLast(", ")?.substringBefore(' ')
+                thumbnailUrl = element.selectFirst("img[data-cover]")?.attr("srcset")?.substringAfterLast(", ")?.substringBefore(' ')
                     ?.let { listUrl.resolve(it)?.toString() }
             }
         }
@@ -93,51 +92,49 @@ abstract class WebtoonClub :
             chapters = emptyList(),
             fetchDetails = true,
             fetchChapters = false,
-        ).manga
+        ).manga()
     }
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/webtoon/${manga.url}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
+    ): SMangaUpdate {
         // The chapter list API takes the numeric id, found only on the series page
         val knownId = manga.memo[COMIC_ID]?.intOrNull
-        val details = async {
-            if (fetchDetails || knownId == null) parseDetails(manga, client.get(getMangaUrl(manga)).asJsoup()) else manga
-        }
-        val chapterList = async {
-            if (!fetchChapters) return@async chapters
-            val comicId = knownId ?: details.await().memo[COMIC_ID]!!.int
-            client.get("$baseUrl/api/comics/$comicId/chapters").parseAs<ChaptersDto>().chapters.map { it.toSChapter(manga.url) }
-        }
-
-        SMangaUpdate(details.await(), chapterList.await())
+        val resolved = if (fetchChapters && knownId == null) getDetails(manga) else null
+        return SMangaUpdate(
+            manga = { resolved ?: if (fetchDetails) getDetails(manga) else manga },
+            chapters = chapters@{
+                if (!fetchChapters) return@chapters chapters
+                val comicId = knownId ?: resolved!!.memo[COMIC_ID]!!.int
+                client.get("$baseUrl/api/comics/$comicId/chapters", Fetch.XHR).parseAs<ChaptersDto>().chapters.map { it.toSChapter(manga.url) }
+            },
+        )
     }
+
+    private suspend fun getDetails(manga: SManga): SManga = parseDetails(manga, client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup())
 
     private fun parseDetails(manga: SManga, document: Document): SManga = manga.apply {
         val book = document.selectFirst("script[type=application/ld+json]")!!.data().parseAs<LdGraphDto>().graph.first { it.type == "Book" }
         title = document.selectFirst("h1")!!.text()
-        thumbnail_url = book.image
+        thumbnailUrl = book.image
         author = book.author.joinToString { it.name }.ifEmpty { null }
-        genre = (listOfNotNull(document.fact("Type")) + book.genre).distinct().joinToString().ifEmpty { null }
+        genres = (listOfNotNull(document.fact("Type")) + book.genre).distinct()
         status = when (document.fact("Status")?.lowercase()) {
-            "ongoing" -> SManga.ONGOING
-            "completed" -> SManga.COMPLETED
-            "hiatus" -> SManga.ON_HIATUS
-            "cancelled" -> SManga.CANCELLED
-            else -> SManga.UNKNOWN
+            "ongoing" -> SManga.Status.ONGOING
+            "completed" -> SManga.Status.COMPLETED
+            "hiatus" -> SManga.Status.ON_HIATUS
+            "cancelled" -> SManga.Status.CANCELLED
+            else -> SManga.Status.UNKNOWN
         }
         // The page's rating widget; JSON-LD only carries ratings with more votes
         val rating = document.extractNextJs<RatingDto> { it is JsonObject && "ratingAvg" in it && "ratingCount" in it }
             ?.takeIf { it.ratingCount > 0 }
-            ?.let {
-                val stars = it.ratingAvg.roundToInt()
-                "★".repeat(stars) + "☆".repeat(5 - stars) + " ${it.ratingAvg} (${it.ratingCount})"
-            }
+            ?.let { "${ratingStars(it.ratingAvg.toDouble(), max = 5)} ${it.ratingAvg} (${it.ratingCount})" }
         // "None" is a placeholder in the site's alt title data
         val altTitles = book.alternateName.filterNot { it == "None" || it == title }.distinct()
         description = listOfNotNull(
@@ -157,7 +154,7 @@ abstract class WebtoonClub :
     override fun getChapterUrl(chapter: SChapter): String = "$baseUrl/webtoon/${chapter.url}"
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val reader = client.get(getChapterUrl(chapter)).asJsoup().extractNextJs<ReaderChapterDto> {
+        val reader = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup().extractNextJs<ReaderChapterDto> {
             it is JsonObject && "images" in it && "comicId" in it
         }!!
 
@@ -168,7 +165,7 @@ abstract class WebtoonClub :
 
     override val supportsFilterFetching = true
 
-    override suspend fun fetchFilterData(): JsonElement = client.get("$baseUrl/genres").asJsoup()
+    override suspend fun fetchFilterData(): JsonElement = client.get("$baseUrl/genres", Fetch.DOCUMENT).asJsoup()
         .select("a[href^=/genre/]:has(span[title])")
         .map { it.selectFirst("span")!!.text() to it.absUrl("href").toHttpUrl().pathSegments[1] }
         .sortedBy { it.first.lowercase() }

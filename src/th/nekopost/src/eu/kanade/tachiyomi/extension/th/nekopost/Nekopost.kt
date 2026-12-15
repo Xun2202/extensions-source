@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.th.nekopost
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.cryptoJsDecrypt
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonRequestBody
@@ -31,11 +32,10 @@ abstract class Nekopost : KeiSource() {
     private fun fileHost(projectId: Int) = if (projectId > FILE_HOST_THRESHOLD) FS_FILE_HOST else WWW_FILE_HOST
 
     private val apiHeaders get() = headersBuilder()
-        .set("Accept", "*/*")
         .set("Content-Type", "application/json")
         .build()
 
-    override suspend fun getPopularManga(page: Int) = parseProjectList(
+    override suspend fun getPopularMangaList(page: Int) = parseProjectList(
         getProject(
             "list/popular",
             UpdatesRequest("mc", PagingInfo(1, POPULAR_PAGE_SIZE)),
@@ -44,7 +44,7 @@ abstract class Nekopost : KeiSource() {
         false,
     )
 
-    override suspend fun getLatestUpdates(page: Int) = parseLatestUpdates(
+    override suspend fun getLatestMangaList(page: Int) = parseLatestUpdates(
         getProject(
             "latest",
             UpdatesRequest("m", PagingInfo(page, LATEST_PAGE_SIZE)),
@@ -64,7 +64,7 @@ abstract class Nekopost : KeiSource() {
                     url = it.pid.toString()
                     title = it.projectName
                     status = getStatus(it.status.toInt())
-                    thumbnail_url =
+                    thumbnailUrl =
                         buildCoverUrl(it.pid, it.coverVersion)
                     initialized = false
                 }
@@ -79,6 +79,7 @@ abstract class Nekopost : KeiSource() {
     private suspend fun getProject(endpoint: String, body: UpdatesRequest) = client.post(
         "$baseUrl/api/project/$endpoint",
         apiHeaders,
+        Fetch.XHR,
         body.toJsonRequestBody(),
     )
 
@@ -94,7 +95,7 @@ abstract class Nekopost : KeiSource() {
             "manga" -> {
                 val body = ProjectRequestBody(id).toJsonRequestBody()
 
-                val response = client.post(projectDataEndpoint, apiHeaders, body)
+                val response = client.post(projectDataEndpoint, apiHeaders, Fetch.XHR, body)
                 val projectInfo = response.parseAs<RawProjectInfo>()
                 if (projectInfo.info == null) return emptyMangas
 
@@ -105,7 +106,7 @@ abstract class Nekopost : KeiSource() {
             }
 
             "editor" -> {
-                val response = client.get("$baseUrl/api/editor/project/$id", apiHeaders)
+                val response = client.get("$baseUrl/api/editor/project/$id", apiHeaders, Fetch.XHR)
                 parseEditorProjectList(response)
             }
 
@@ -128,6 +129,7 @@ abstract class Nekopost : KeiSource() {
         val response = client.post(
             "$baseUrl/api/project/search",
             apiHeaders,
+            Fetch.XHR,
             body.toJsonRequestBody(),
         )
         return parseProjectList(response, setOf("m"), true)
@@ -141,11 +143,10 @@ abstract class Nekopost : KeiSource() {
         author = p.authorName
         description = p.info
         status = getStatus(p.status)
-        thumbnail_url = buildCoverUrl(p.projectId)
-        genre =
+        thumbnailUrl = buildCoverUrl(p.projectId)
+        genres =
             info.info.category
-                ?.joinToString(", ") { it.categoryName }
-                .orEmpty()
+                ?.map { it.categoryName }.orEmpty()
         initialized = true
     }
 
@@ -159,8 +160,8 @@ abstract class Nekopost : KeiSource() {
                 SManga.create().apply {
                     url = project.pid.toString()
                     title = project.projectName
-                    status = project.status
-                    thumbnail_url =
+                    status = getStatus(project.status)
+                    thumbnailUrl =
                         buildCoverUrl(
                             project.pid,
                             project.coverVersion,
@@ -190,8 +191,8 @@ abstract class Nekopost : KeiSource() {
                     SManga.create().apply {
                         url = it.pid.toString()
                         title = it.projectName
-                        status = it.status
-                        thumbnail_url =
+                        status = getStatus(it.status)
+                        thumbnailUrl =
                             buildCoverUrl(
                                 it.pid,
                                 it.coverVersion,
@@ -211,14 +212,14 @@ abstract class Nekopost : KeiSource() {
         return if (coverVersion != null) "$base?ver=$coverVersion" else base
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val body = ProjectRequestBody(manga.url.toInt()).toJsonRequestBody()
-        val projectInfo = client.post(projectDataEndpoint, apiHeaders, body).parseAs<RawProjectInfo>()
+        val projectInfo = client.post(projectDataEndpoint, apiHeaders, Fetch.XHR, body).parseAs<RawProjectInfo>()
         return SMangaUpdate(
             manga = mangaFromProjectInfo(projectInfo),
             chapters = chapterListParse(projectInfo),
@@ -230,7 +231,7 @@ abstract class Nekopost : KeiSource() {
     private fun chapterListParse(projectInfo: RawProjectInfo): List<SChapter> {
         val info = projectInfo.info!!
 
-        if (getStatus(info.project.status) == SManga.LICENSED) {
+        if (getStatus(info.project.status) == SManga.Status.LICENSED) {
             throw Exception("Licensed")
         }
 
@@ -240,41 +241,41 @@ abstract class Nekopost : KeiSource() {
             SChapter.create().apply {
                 url = "$projectId/${it.chapterId}/${projectId}_${it.chapterId}.json"
                 name = it.chapterName
-                chapter_number = it.chapterNo.toFloat()
-                date_upload = Instant.tryParse(it.publishDate.value)
-                scanlator = it.providerName
+                chapterNumber = it.chapterNo.toFloat()
+                dateUpload = Instant.tryParse(it.publishDate.value)
+                scanlators = listOf(it.providerName)
             }
         }
     }
 
-    override fun getChapterUrl(chapter: SChapter) = "$baseUrl/manga/${chapter.url.substringBefore("/")}/${chapter.chapter_number.toString().removeSuffix(".0")}"
+    override fun getChapterUrl(chapter: SChapter) = "$baseUrl/manga/${chapter.url.substringBefore("/")}/${chapter.chapterNumber.toString().removeSuffix(".0")}"
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val segments = chapter.url.split('/')
         val request = ChapterInfoRequest(segments[0].toInt(), segments[1].toInt())
 
-        val response = client.post("$baseUrl/handler/cinfo", apiHeaders, request.toJsonRequestBody())
+        val response = client.post("$baseUrl/api/handler/cinfo", apiHeaders, Fetch.XHR, request.toJsonRequestBody())
 
         // Not JSON: the body is base64 of a CryptoJS payload, so it has to be read as text and
         // decrypted before it can be parsed.
         val decrypted = response.body.string().cryptoJsDecrypt(CIPHER_PASSPHRASE)
 
         val info = decrypted.parseAs<RawChapterInfo>()
-        val base = "${fileHost(info.projectId.toInt())}/collectManga/${info.projectId}/${info.chapterId}"
 
         // The site's own reader sorts by pageNo rather than trusting the returned order.
+        // pageName is a signed absolute URL; the same path without its verify token returns 403.
         return info.pageItem
-            .sortedBy { it.pageNo.toInt() }
+            .sortedBy { it.pageNo }
             .mapIndexed { index, item ->
-                Page(index, imageUrl = "$base/${item.pageName ?: item.fileName}")
+                Page(index, imageUrl = item.pageName)
             }
     }
 
     private fun getStatus(status: Int) = when (status) {
-        1 -> SManga.ONGOING
-        2 -> SManga.COMPLETED
-        3 -> SManga.LICENSED
-        else -> SManga.UNKNOWN
+        1 -> SManga.Status.ONGOING
+        2 -> SManga.Status.COMPLETED
+        3 -> SManga.Status.LICENSED
+        else -> SManga.Status.UNKNOWN
     }
 
     companion object {

@@ -2,15 +2,16 @@ package eu.kanade.tachiyomi.extension.pt.hentaikai
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
-import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.source.model.UpdateStrategy
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import kotlinx.serialization.json.JsonElement
@@ -20,18 +21,18 @@ import org.jsoup.nodes.Element
 @Source
 abstract class HentaiKai : KeiSource() {
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = if (page == 1) "$baseUrl/mangas-hentai/" else "$baseUrl/mangas-hentai/page/$page/"
         return typeList(url, page, "mangas-hentai")
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = if (page == 1) "$baseUrl/hentais/" else "$baseUrl/hentais/page/$page/"
         return typeList(url, page, "hentais")
     }
 
     private suspend fun typeList(url: String, page: Int, typePath: String): MangasPage {
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("a:has(div.box-info-serie)").map(::listingParse)
         val hasNextPage = document.selectFirst("a[href*=\"/$typePath/page/${page + 1}/\"]") != null
         return MangasPage(mangas, hasNextPage)
@@ -44,7 +45,7 @@ abstract class HentaiKai : KeiSource() {
         }.trim()
         check(rawTitle.isNotBlank()) { "Empty title for entry: $url" }
         title = rawTitle
-        thumbnail_url = element.selectFirst("img")?.let {
+        thumbnailUrl = element.selectFirst("img")?.let {
             it.attr("data-lazy-src").ifEmpty { it.attr("src") }
         }?.takeUnless { it.startsWith("data:") }?.ifEmpty { null }
     }
@@ -56,7 +57,7 @@ abstract class HentaiKai : KeiSource() {
         val url = base.toHttpUrl().newBuilder()
             .apply { if (query.isNotBlank()) addQueryParameter("s", query) }
             .build()
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         return MangasPage(document.select("a:has(div.box-info-serie)").map(::listingParse), false)
     }
 
@@ -97,22 +98,22 @@ abstract class HentaiKai : KeiSource() {
         }
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get("$baseUrl/${manga.url}").asJsoup()
+        val document = client.get("$baseUrl/${manga.url}", Fetch.DOCUMENT).asJsoup()
 
         val updatedManga = manga.apply {
             val rawTitle = document.selectFirst("h1")?.text()?.trim().orEmpty()
             check(rawTitle.isNotBlank()) { "Empty title for ${manga.url}" }
             title = rawTitle
-            thumbnail_url = document.select("li img[data-src]")
+            thumbnailUrl = document.select("li img[data-src]")
                 .firstOrNull()
                 ?.attr("data-src")?.ifEmpty { null }
-            update_strategy = UpdateStrategy.ONLY_FETCH_ONCE
+            updateStrategy = UpdateStrategy.ONLY_FETCH_ONCE
         }
 
         val updatedChapters = listOf(
@@ -125,7 +126,7 @@ abstract class HentaiKai : KeiSource() {
         return SMangaUpdate(updatedManga, updatedChapters)
     }
 
-    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get("$baseUrl/${chapter.url}").asJsoup()
+    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get("$baseUrl/${chapter.url}", Fetch.DOCUMENT).asJsoup()
         .select("li img[data-src]")
         .map { it.attr("data-src").ifEmpty { it.attr("src") } }
         .filter { it.isNotBlank() && !it.startsWith("data:") }

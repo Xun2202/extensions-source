@@ -4,21 +4,20 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.string
 import keiyoushi.utils.toJsonElement
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -40,22 +39,22 @@ abstract class YnJn :
 
     override fun OkHttpClient.Builder.configureClient() = addInterceptor(ImageInterceptor())
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$apiUrl/title/ranking".toHttpUrl().newBuilder()
             .addQueryParameter("id", "1742")
             .addQueryParameter("type", "LIST")
             .addQueryParameter("rankingType", "RANKING")
             .build()
 
-        val result = client.get(url).parseAs<RankingResponse>()
+        val result = client.get(url, Fetch.XHR).parseAs<RankingResponse>()
         val mangas = result.data.ranking.titles.map { it.title.toSManga() }
         return MangasPage(mangas, false)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val today = currentDateJst
         val featureId = latestFeature?.takeIf { it.first == today }?.second
-            ?: client.get("$apiUrl/title/feature?displayLocation=TOP_PAGE_RENSAI").parseAs<DataResponse>()
+            ?: client.get("$apiUrl/title/feature?displayLocation=TOP_PAGE_RENSAI", Fetch.XHR).parseAs<DataResponse>()
                 .data.info!!.id.also { latestFeature = today to it }
 
         val url = "$apiUrl/title/feature".toHttpUrl().newBuilder()
@@ -63,7 +62,7 @@ abstract class YnJn :
             .addQueryParameter("page", page.toString())
             .build()
 
-        val result = client.get(url).parseAs<DataResponse>().data
+        val result = client.get(url, Fetch.XHR).parseAs<DataResponse>().data
         val mangas = result.titles.map { it.toSManga() }
         val hasNextPage = result.hasNext == true
         return MangasPage(mangas, hasNextPage)
@@ -83,7 +82,7 @@ abstract class YnJn :
             addQueryParameter("sort", "TITLE_SORT_POPULARITY")
         }.build()
 
-        val result = client.get(url).parseAs<DataResponse>().data
+        val result = client.get(url, Fetch.XHR).parseAs<DataResponse>().data
         val mangas = result.titles.map { it.toSManga() }
         val hasNextPage = (page - 1) * 12 + mangas.size < result.totalCount
         return MangasPage(mangas, hasNextPage)
@@ -94,37 +93,39 @@ abstract class YnJn :
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host != domain || url.pathSegments.firstOrNull() !in setOf("title", "viewer")) return null
         val id = url.pathSegments.getOrNull(1)?.toIntOrNull() ?: return null
-        return client.get("$apiUrl/book/$id", ensureSuccess = false).parseAs<TitleDetails>()
+        return client.get("$apiUrl/book/$id", Fetch.XHR, ensureSuccess = false).parseAs<TitleDetails>()
             .data.book?.toSManga()?.apply { initialized = true }
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
+    ): SMangaUpdate {
         val hideLocked = preferences.getBoolean(HIDE_LOCKED_PREF_KEY, true)
-        val details = async {
-            if (!fetchDetails) return@async manga
-            client.get("$apiUrl/book/${manga.url}").parseAs<TitleDetails>().data.book!!.toSManga()
-        }
+        return SMangaUpdate(
+            manga = {
+                if (fetchDetails) {
+                    client.get("$apiUrl/book/${manga.url}", Fetch.XHR).parseAs<TitleDetails>().data.book!!.toSManga()
+                } else {
+                    manga
+                }
+            },
+            chapters = {
+                if (fetchChapters) {
+                    val url = "$apiUrl/title/${manga.url}/episode".toHttpUrl().newBuilder()
+                        .addQueryParameter("isGetAll", "true")
+                        .build()
 
-        val chapterList = async {
-            if (!fetchChapters) return@async chapters
-            val url = "$apiUrl/title/${manga.url}/episode".toHttpUrl().newBuilder()
-                .addQueryParameter("isGetAll", "true")
-                .build()
-
-            client.get(url).parseAs<ChapterDetails>().data.episodes
-                .filter { !hideLocked || !it.isLocked }
-                .map { it.toSChapter(manga.url) }
-                .reversed()
-        }
-
-        SMangaUpdate(
-            details.await(),
-            chapterList.await(),
+                    client.get(url, Fetch.XHR).parseAs<ChapterDetails>().data.episodes
+                        .filter { !hideLocked || !it.isLocked }
+                        .map { it.toSChapter(manga.url) }
+                        .reversed()
+                } else {
+                    chapters
+                }
+            },
         )
     }
 
@@ -136,14 +137,14 @@ abstract class YnJn :
             .addQueryParameter("episodeId", chapter.url)
             .build()
 
-        return client.get(url).parseAs<ViewerDetails>().data.pages.mapNotNull { it.mangaPage }.map {
+        return client.get(url, Fetch.XHR).parseAs<ViewerDetails>().data.pages.mapNotNull { it.mangaPage }.map {
             Page(it.pageNumber, imageUrl = "${it.pageImageUrl}#scramble")
         }
     }
 
     override val supportsFilterFetching = true
 
-    override suspend fun fetchFilterData(): JsonElement = client.get("$apiUrl/labels").parseAs<LabelsResponse>().data.labels.toJsonElement()
+    override suspend fun fetchFilterData(): JsonElement = client.get("$apiUrl/labels", Fetch.XHR).parseAs<LabelsResponse>().data.labels.toJsonElement()
 
     override fun getFilterList(data: JsonElement?) = FilterList(
         CategoryFilter(data?.parseAs<List<Label>>().orEmpty()),

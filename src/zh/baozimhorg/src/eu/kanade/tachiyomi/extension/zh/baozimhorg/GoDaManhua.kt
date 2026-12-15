@@ -1,10 +1,11 @@
 package eu.kanade.tachiyomi.extension.zh.baozimhorg
 
 import eu.kanade.tachiyomi.multisrc.goda.GoDa
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
 import keiyoushi.utils.parseAs
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -32,7 +33,7 @@ abstract class GoDaManhua : GoDa() {
     }
 
     override suspend fun fetchChapterList(mangaId: String): List<SChapter> {
-        val response = client.get("https://api-get-v3.mgsearcher.com/api/manga/get?mid=$mangaId&mode=all", headers)
+        val response = client.get("https://api-get-v3.mgsearcher.com/api/manga/get?mid=$mangaId&mode=all", headers, Fetch.XHR)
         return response.parseAs<ResponseDto<ChapterListDto>>().data.toChapterList()
     }
 

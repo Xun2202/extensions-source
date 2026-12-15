@@ -6,12 +6,13 @@ import eu.kanade.tachiyomi.multisrc.mccms.mobileUrl
 import eu.kanade.tachiyomi.multisrc.mccms.pcHeaders
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
 import kotlinx.serialization.Serializable
@@ -27,7 +28,7 @@ abstract class Miaoqu : MCCMSWeb() {
         val entries = document.selectFirst("#mangawrap")!!.children().map { element ->
             SManga.create().apply {
                 val img = element.child(0)
-                thumbnail_url = img.attr("style").substringBetween("background: url(", ')')
+                thumbnailUrl = img.attr("style").substringBetween("background: url(", ')')
                 url = img.attr("href")
                 title = element.selectFirst(".manga-name")!!.text()
                 author = element.selectFirst(".manga-author")?.text()
@@ -48,20 +49,20 @@ abstract class Miaoqu : MCCMSWeb() {
     }
 
     // Use mobile page
-    override suspend fun fetchMangaPage(manga: SManga): Document = client.get(getMangaUrl(manga)).asJsoup()
+    override suspend fun fetchMangaPage(manga: SManga): Document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
     override fun mangaDetailsParse(document: Document) = SManga.create().apply {
         description = document.selectFirst(".text")!!.text()
 
         val infobox = document.selectFirst(".infobox")!!
         title = infobox.selectFirst(".title")!!.text()
-        thumbnail_url = infobox.selectFirst("img")!!.attr("src")
+        thumbnailUrl = infobox.selectFirst("img")!!.attr("src")
 
         for (element in infobox.select(".tage")) {
             val text = element.text()
             when (text.substring(0, 3)) {
                 "作者：" -> author = text.substring(3).trimStart()
-                "类型：" -> genre = element.select("a").joinToString { it.text() }
+                "类型：" -> genres = element.select("a").map { it.text() }
                 "更新于" -> description = "$text\n\n$description"
             }
         }
@@ -70,7 +71,7 @@ abstract class Miaoqu : MCCMSWeb() {
     override fun chapterListSelector() = "ul.list > li"
 
     // Might return HTTP 500 with page data
-    override suspend fun getPageList(chapter: SChapter): List<Page> = pageListParse(client.get(baseUrl + chapter.url, pcHeaders, ensureSuccess = false))
+    override suspend fun getPageList(chapter: SChapter): List<Page> = pageListParse(client.get(baseUrl + chapter.url, pcHeaders, Fetch.DOCUMENT, ensureSuccess = false))
 
     override fun pageListParse(response: Response): List<Page> {
         val cid = response.request.url.pathSegments.last().removeSuffix(".html").toInt()
@@ -100,7 +101,7 @@ abstract class Miaoqu : MCCMSWeb() {
     @Serializable
     private class Image(val url: String)
 
-    override suspend fun fetchGenresPage(): Document = client.get("${baseUrl.mobileUrl()}/category/").asJsoup()
+    override suspend fun fetchGenresPage(): Document = client.get("${baseUrl.mobileUrl()}/category/", Fetch.DOCUMENT).asJsoup()
 }
 
 private fun String.substringBetween(left: String, right: Char): String {

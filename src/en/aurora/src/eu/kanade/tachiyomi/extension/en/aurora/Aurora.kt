@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.en.aurora
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.tryParseDate
 import kotlinx.coroutines.async
@@ -30,8 +31,8 @@ abstract class Aurora : KeiSource() {
      *
      * @return List of all Chapters as separate mangas
      */
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val chapterOverviewDoc = client.get("$baseUrl/archive/").asJsoup()
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val chapterOverviewDoc = client.get("$baseUrl/archive/", Fetch.DOCUMENT).asJsoup()
         val chapterBlockElements = chapterOverviewDoc.select(".wp-block-image:has(a)")
         val mangasFromChapters = chapterBlockElements
             .mapIndexed { chapterIndex, chapter ->
@@ -45,15 +46,15 @@ abstract class Aurora : KeiSource() {
                     title = chapterTitle
                     author = "OSP-Red"
                     description = auroraDescription
-                    genre = "fantasy"
+                    genres = listOf("fantasy")
                     // this will mark every chapter except the last one as completed
                     status =
                         if (chapterIndex >= chapterBlockElements.size - 1) {
-                            SManga.UNKNOWN
+                            SManga.Status.UNKNOWN
                         } else {
-                            SManga.COMPLETED
+                            SManga.Status.COMPLETED
                         }
-                    thumbnail_url = chapterThumbnail
+                    thumbnailUrl = chapterThumbnail
                     initialized = true
                 }
             }
@@ -69,7 +70,7 @@ abstract class Aurora : KeiSource() {
     Find Red’s general ramblings on Twitter, alongside her cohost Blue, at OSPYouTube.
     """.trimIndent()
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -84,12 +85,12 @@ abstract class Aurora : KeiSource() {
     }
 
     private suspend fun fetchChapterListTR(currentUrl: String): List<SChapter> {
-        val firstPage = client.get(currentUrl).asJsoup()
+        val firstPage = client.get(currentUrl, Fetch.DOCUMENT).asJsoup()
 
         return coroutineScope {
             listOf(async { firstPage }) +
                 firstPage.select("#paginav a[title]").drop(1)
-                    .map { async { client.get(it.attr("href")).asJsoup() } }
+                    .map { async { client.get(it.attr("href"), Fetch.DOCUMENT).asJsoup() } }
         }.awaitAll().flatMap { page ->
             page.select(".post-content").map { postContent ->
                 val chapterUrl = postContent.select("a.webcomic-link").attr("href")
@@ -102,20 +103,20 @@ abstract class Aurora : KeiSource() {
                 SChapter.create().apply {
                     setUrlWithoutDomain(chapterUrl)
                     name = title
-                    chapter_number = chapterNo
-                    date_upload = date
+                    chapterNumber = chapterNo
+                    dateUpload = date
                 }
             }
         }
             .toMutableList().reversed()
     }
 
-    override suspend fun getPageList(chapter: SChapter) = client.get(baseUrl + chapter.url).asJsoup().select(
+    override suspend fun getPageList(chapter: SChapter) = client.get(baseUrl + chapter.url, Fetch.DOCUMENT).asJsoup().select(
         ".webcomic-media .webcomic-link .attachment-full",
     ).mapIndexed { idx, page ->
         Page(idx, imageUrl = page.attr("src"))
     }
 
-    override suspend fun getLatestUpdates(page: Int) = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int) = throw UnsupportedOperationException()
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList) = throw UnsupportedOperationException()
 }

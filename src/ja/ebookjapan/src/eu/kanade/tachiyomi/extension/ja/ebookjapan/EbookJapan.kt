@@ -4,16 +4,17 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.addCookie
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.getStringOrNull
 import keiyoushi.utils.parseAs
@@ -47,7 +48,7 @@ abstract class EbookJapan :
         }
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val start = (page - 1) * PER_PAGE
         val url = "$apiUrl/ranking/unificationTitles".toHttpUrl().newBuilder()
             .addQueryParameter("type", "charge")
@@ -57,12 +58,12 @@ abstract class EbookJapan :
             .addQueryParameter("isRatingHigh", "1")
             .build()
 
-        val result = client.get(url).parseAs<RankingResponse>().rankingTitles
+        val result = client.get(url, Fetch.XHR).parseAs<RankingResponse>().rankingTitles
         val mangas = result.unificationTitles.map { it.toSManga() }
         return MangasPage(mangas, start + PER_PAGE < result.totalResults)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val start = (page - 1) * PER_PAGE
         val url = "$apiUrl/recent/details".toHttpUrl().newBuilder()
             .addQueryParameter("useTitle", "0")
@@ -70,7 +71,7 @@ abstract class EbookJapan :
             .addQueryParameter("results", PER_PAGE.toString())
             .build()
 
-        val result = client.get(url).parseAs<LatestResponse>()
+        val result = client.get(url, Fetch.XHR).parseAs<LatestResponse>()
         val mangas = result.items.map { it.toSManga() }
         return MangasPage(mangas, start + PER_PAGE < result.totalResults)
     }
@@ -84,37 +85,37 @@ abstract class EbookJapan :
             .addQueryParameter("sort", "weeklyPurchasedRanking")
             .build()
 
-        val result = client.get(url).parseAs<SearchResponse>()
+        val result = client.get(url, Fetch.XHR).parseAs<SearchResponse>()
         val mangas = result.items.map { it.toSManga() }
         return MangasPage(mangas, start + PER_PAGE < result.totalResults)
     }
 
     override fun getMangaUrl(manga: SManga) = "$baseUrl/books/${manga.url}/"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val detail = async {
-            val url = "$apiUrl/books/titleV2/sync".toHttpUrl().newBuilder()
+    ): SMangaUpdate {
+        val detail = client.get(
+            "$apiUrl/books/titleV2/sync".toHttpUrl().newBuilder()
                 .addQueryParameter("titleId", manga.url)
-                .build()
-            client.get(url).parseAs<DetailResponse>()
-        }
+                .build(),
+            Fetch.XHR,
+        ).parseAs<DetailResponse>()
 
         val hideLocked = preferences.getBoolean(HIDE_LOCKED_PREF_KEY, false)
-        val chapterList = async {
-            if (!fetchChapters) return@async chapters
-            val volumes = async { getVolumes(manga.url, hideLocked) }
-            val stories = detail.await().serialStory?.let { async { getStories(it.serialStoryId, hideLocked) } }
-            stories?.await().orEmpty() + volumes.await()
-        }
-
-        SMangaUpdate(
-            detail.await().toSManga(),
-            chapterList.await(),
+        return SMangaUpdate(
+            manga = detail.toSManga(),
+            chapters = chapterList@{
+                if (!fetchChapters) return@chapterList chapters
+                coroutineScope {
+                    val volumes = async { getVolumes(manga.url, hideLocked) }
+                    val stories = detail.serialStory?.let { async { getStories(it.serialStoryId, hideLocked) } }
+                    stories?.await().orEmpty() + volumes.await()
+                }
+            },
         )
     }
 
@@ -127,7 +128,7 @@ abstract class EbookJapan :
             .addQueryParameter("isSortAsc", "0")
             .build()
 
-        return client.get(url).parseAs<StoryListResponse>().stories
+        return client.get(url, Fetch.XHR).parseAs<StoryListResponse>().stories
             .filter { !hideLocked || !it.isLocked }
             .map { it.toSChapter() }
     }
@@ -137,7 +138,7 @@ abstract class EbookJapan :
             .addQueryParameter("titleId", titleId)
             .build()
 
-        return client.get(url).parseAs<PublicationListResponse>().publications.orEmpty()
+        return client.get(url, Fetch.XHR).parseAs<PublicationListResponse>().publications.orEmpty()
             .filter { !hideLocked || !it.isLocked }
             .reversed()
             .map { it.toSChapter() }
@@ -158,12 +159,12 @@ abstract class EbookJapan :
             light = false,
         ).toJsonRequestBody()
 
-        val session = client.post("$viewerUrl/open_book", body).parseAs<OpenBookResponse>()
+        val session = client.post("$viewerUrl/open_book", Fetch.XHR, body).parseAs<OpenBookResponse>()
         val drmUrl = "$viewerUrl/get_drm".toHttpUrl().newBuilder()
             .addQueryParameter("session_id", session.sessionId)
             .build()
 
-        val drm = client.get(drmUrl).parseAs<DrmResponse>()
+        val drm = client.get(drmUrl, Fetch.XHR).parseAs<DrmResponse>()
         if (!drm.isFixedLayout) {
             throw Exception("Novels and other reflowable books are not supported.")
         }

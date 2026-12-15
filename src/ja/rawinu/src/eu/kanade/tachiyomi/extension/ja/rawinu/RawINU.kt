@@ -1,13 +1,14 @@
 package eu.kanade.tachiyomi.extension.ja.rawinu
 
 import eu.kanade.tachiyomi.multisrc.fmreader.FMReader
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.addCookie
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
 import keiyoushi.utils.asJsoup
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -46,7 +47,7 @@ abstract class RawINU : FMReader() {
     private val apiEndpoint = "$baseUrl/app/manga/controllers"
 
     override fun popularMangaFromElement(element: Element): SManga = super.popularMangaFromElement(element).apply {
-        thumbnail_url = thumbnail_url?.removeSurrounding("'")
+        thumbnailUrl = thumbnailUrl?.removeSurrounding("'")
     }
 
     // =========================== Manga Details ============================
@@ -55,7 +56,7 @@ abstract class RawINU : FMReader() {
     // ============================== Chapters ==============================
     override suspend fun fetchChapterList(manga: SManga, mangaPage: Document): List<SChapter> {
         val slug = manga.url.substringAfter("/manga-").substringBefore(".html")
-        val doc = client.get("$apiEndpoint/cont.Listchapter.php?slug=$slug").asJsoup()
+        val doc = client.get("$apiEndpoint/cont.Listchapter.php?slug=$slug", Fetch.DOCUMENT).asJsoup()
         doc.setBaseUri(baseUrl) // Fixes chapter URLs
         return doc.select(chapterListSelector()).map(::chapterFromElement)
     }
@@ -63,15 +64,15 @@ abstract class RawINU : FMReader() {
     override fun chapterFromElement(element: Element) = SChapter.create().apply {
         setUrlWithoutDomain(element.absUrl("href"))
         name = element.attr(chapterNameAttrSelector).trim()
-        date_upload = element.select(chapterTimeSelector).run { if (hasText()) parseRelativeDate(text()) else 0 }
+        dateUpload = element.select(chapterTimeSelector).run { if (hasText()) parseRelativeDate(text()) else 0 }
     }
 
     // =============================== Pages ================================
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val id = document.selectFirst("input[name=chapter]#chapter")!!.attr("value")
 
-        return client.get("$apiEndpoint/cont.imagesChap.php?cid=$id").asJsoup().select(pageListImageSelector).mapIndexed { i, img ->
+        return client.get("$apiEndpoint/cont.imagesChap.php?cid=$id", Fetch.DOCUMENT).asJsoup().select(pageListImageSelector).mapIndexed { i, img ->
             Page(i, document.location(), getImgAttr(img))
         }
     }

@@ -1,16 +1,17 @@
 package eu.kanade.tachiyomi.extension.all.baobua
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
-import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.source.model.UpdateStrategy
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.tryParse
@@ -24,16 +25,15 @@ import kotlin.time.Instant
 
 @Source
 abstract class BaoBua : KeiSource() {
-
     override val supportsLatest = false
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(3)
 
     // ========================= Popular =========================
-    override suspend fun getPopularManga(page: Int): MangasPage = parseMangasPage(client.get("$baseUrl/?page=$page").asJsoup())
+    override suspend fun getPopularMangaList(page: Int): MangasPage = parseMangasPage(client.get("$baseUrl/?page=$page", Fetch.DOCUMENT).asJsoup())
 
     // ========================= Latest  =========================
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     // ========================= Search  =========================
     override suspend fun getMangasByUrl(url: HttpUrl, page: Int): MangasPage {
@@ -41,7 +41,7 @@ abstract class BaoBua : KeiSource() {
             return MangasPage(emptyList(), false)
         }
 
-        val response = client.get(url)
+        val response = client.get(url, Fetch.DOCUMENT)
         val finalUrl = response.request.url
         val document = response.asJsoup()
 
@@ -51,9 +51,9 @@ abstract class BaoBua : KeiSource() {
                 title = document.selectFirst("h2.box-mt-output")!!.text()
                     .removePrefix("BaoBua.Net: ")
                     .replace(PAGE_SUFFIX_REGEX, "")
-                thumbnail_url = document.selectFirst(IMAGE_SELECTOR)?.absUrl("src")
+                thumbnailUrl = document.selectFirst(IMAGE_SELECTOR)?.absUrl("src")
                     ?.let { normalizeImageUrl(it) }
-                update_strategy = UpdateStrategy.ONLY_FETCH_ONCE
+                updateStrategy = UpdateStrategy.ONLY_FETCH_ONCE
             }
             return MangasPage(listOf(manga), false)
         }
@@ -67,32 +67,32 @@ abstract class BaoBua : KeiSource() {
                 .addQueryParameter("q", query)
                 .addQueryParameter("page", page.toString())
                 .build()
-            return parseMangasPage(client.get(url).asJsoup())
+            return parseMangasPage(client.get(url, Fetch.DOCUMENT).asJsoup())
         }
 
         val filter = filters.firstInstance<SourceCategorySelector>()
         return filter.selectedCategory?.let {
-            parseMangasPage(client.get(it.buildUrl(baseUrl, page)).asJsoup())
-        } ?: getPopularManga(page)
+            parseMangasPage(client.get(it.buildUrl(baseUrl, page), Fetch.DOCUMENT).asJsoup())
+        } ?: getPopularMangaList(page)
     }
 
     // ========================= Details =========================
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val response = client.get(getMangaUrl(manga))
+        val response = client.get(getMangaUrl(manga), Fetch.DOCUMENT)
         val requestUrl = response.request.url.toString()
         val document = response.asJsoup()
 
         val chapter = SChapter.create().apply {
-            chapter_number = 0F
+            chapterNumber = 0F
             val absUrl = document.selectFirst("link[rel=canonical]")?.absUrl("href")
                 ?: requestUrl
             url = absUrl.toHttpUrlOrNull()?.encodedPath ?: absUrl
-            date_upload = Instant.tryParse(DATE_REGEX.find(document.html())?.groupValues?.get(1))
+            dateUpload = Instant.tryParse(DATE_REGEX.find(document.html())?.groupValues?.get(1))
             name = "Gallery"
         }
 
@@ -100,14 +100,14 @@ abstract class BaoBua : KeiSource() {
     }
 
     private fun mangaDetailsParse(document: Document, manga: SManga): SManga = manga.apply {
-        genre = document.select(".it-categories a").joinToString { it.text() }
-        status = SManga.COMPLETED
+        genres = document.select(".it-categories a").map { it.text() }
+        status = SManga.Status.COMPLETED
     }
 
     // ========================= Pages   =========================
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val pages = mutableListOf<Page>()
-        var document = client.get(getChapterUrl(chapter)).asJsoup()
+        var document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
 
         while (true) {
             val offset = pages.size
@@ -119,7 +119,7 @@ abstract class BaoBua : KeiSource() {
                 ?.absUrl("href")
                 ?: break
 
-            document = client.get(nextPageUrl).asJsoup()
+            document = client.get(nextPageUrl, Fetch.DOCUMENT).asJsoup()
         }
 
         return pages
@@ -137,9 +137,9 @@ abstract class BaoBua : KeiSource() {
                 val link = element.selectFirst("a.denomination") ?: return@mapNotNull null
                 url = link.absUrl("href").toHttpUrl().encodedPath
                 title = link.text()
-                thumbnail_url = element.selectFirst("img.xld")?.absUrl("src")
+                thumbnailUrl = element.selectFirst("img.xld")?.absUrl("src")
                     ?.let { normalizeImageUrl(it) }
-                update_strategy = UpdateStrategy.ONLY_FETCH_ONCE
+                updateStrategy = UpdateStrategy.ONLY_FETCH_ONCE
             }
         }
 

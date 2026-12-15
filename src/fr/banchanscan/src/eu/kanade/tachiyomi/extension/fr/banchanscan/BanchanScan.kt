@@ -1,19 +1,18 @@
 package eu.kanade.tachiyomi.extension.fr.banchanscan
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.stringOrNull
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -23,7 +22,7 @@ abstract class BanchanScan : KeiSource() {
 
     override val supportsFilterFetching = true
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val data = homeData()
         val viewCounts = data.dailyTopViews.associate { it.webtoonId to it.toIntOrZero() }
         val sorted = data.webtoons
@@ -35,12 +34,13 @@ abstract class BanchanScan : KeiSource() {
         return sorted.toMangasPage(page)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val offset = (page - 1) * PAGE_SIZE
         val chapters = client.get(
             "$baseUrl/api/data/chapters?select=$CHAPTER_FIELDS" +
                 "&status=eq.published&order=published_at.desc.nullslast,created_at.desc" +
                 "&limit=$PAGE_SIZE&offset=$offset",
+            Fetch.XHR,
         ).parseAs<List<ChapterDto>>()
 
         if (chapters.isEmpty()) return MangasPage(emptyList(), false)
@@ -48,6 +48,7 @@ abstract class BanchanScan : KeiSource() {
         val webtoonIds = chapters.map { it.webtoonId }.distinct()
         val webtoonsById = client.get(
             "$baseUrl/api/data/webtoons?select=*&id=in.(${webtoonIds.joinToString(",")})",
+            Fetch.XHR,
         ).parseAs<List<WebtoonDto>>().associateBy { it.id }
 
         val mangas = webtoonIds.mapNotNull { webtoonsById[it]?.toSManga() }
@@ -82,11 +83,11 @@ abstract class BanchanScan : KeiSource() {
 
     override fun getChapterUrl(chapter: SChapter): String {
         val mangaSlug = chapter.memo["mangaSlug"]?.stringOrNull.orEmpty()
-        val chapterNumber = chapter.chapter_number.toString().removeSuffix(".0")
+        val chapterNumber = chapter.chapterNumber.toString().removeSuffix(".0")
         return "$baseUrl/webtoon/$mangaSlug/chapitre_$chapterNumber"
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -95,15 +96,10 @@ abstract class BanchanScan : KeiSource() {
         val webtoonId = manga.url
         val slug = manga.title.toSlug()
 
-        return coroutineScope {
-            val detailsDeferred = if (fetchDetails) async { fetchWebtoonDetails(webtoonId) } else null
-            val chaptersDeferred = if (fetchChapters) async { fetchChapterList(webtoonId, slug) } else null
-
-            SMangaUpdate(
-                detailsDeferred?.await()?.toSManga() ?: manga,
-                chaptersDeferred?.await() ?: chapters,
-            )
-        }
+        return SMangaUpdate(
+            manga = { if (fetchDetails) fetchWebtoonDetails(webtoonId).toSManga() else manga },
+            chapters = { if (fetchChapters) fetchChapterList(webtoonId, slug) else chapters },
+        )
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
@@ -111,25 +107,27 @@ abstract class BanchanScan : KeiSource() {
         return client.get(
             "$baseUrl/api/data/chapter_pages?select=image_url,sort_order" +
                 "&chapter_id=eq.$chapterId&order=sort_order.asc",
+            Fetch.XHR,
         ).parseAs<List<ChapterPageDto>>().map { Page(it.sortOrder, imageUrl = it.imageUrl) }
     }
 
-    override suspend fun fetchFilterData(): JsonElement = client.get("$baseUrl/api/data/genres?select=name&order=name.asc&limit=500").parseAs()
+    override suspend fun fetchFilterData(): JsonElement = client.get("$baseUrl/api/data/genres?select=name&order=name.asc&limit=500", Fetch.XHR).parseAs()
 
     override fun getFilterList(data: JsonElement?): FilterList {
         val genres = data?.parseAs<List<GenreDto>>()?.map { it.name }.orEmpty()
         return if (genres.isEmpty()) FilterList() else FilterList(GenreFilter(genres))
     }
 
-    private suspend fun homeData(): HomeDataDto = client.get("$baseUrl/api/home-data").parseAs()
+    private suspend fun homeData(): HomeDataDto = client.get("$baseUrl/api/home-data", Fetch.XHR).parseAs()
 
     private suspend fun findWebtoonBySlug(slug: String): WebtoonDto? = homeData().webtoons.firstOrNull { it.title.toSlug() == slug }
 
-    private suspend fun fetchWebtoonDetails(id: String): WebtoonDto = client.get("$baseUrl/api/data/webtoons?select=*&id=eq.$id&limit=1").parseAs<List<WebtoonDto>>().first()
+    private suspend fun fetchWebtoonDetails(id: String): WebtoonDto = client.get("$baseUrl/api/data/webtoons?select=*&id=eq.$id&limit=1", Fetch.XHR).parseAs<List<WebtoonDto>>().first()
 
     private suspend fun fetchChapterList(id: String, slug: String): List<SChapter> {
         val chapters = client.get(
             "$baseUrl/api/data/chapters?select=$CHAPTER_FIELDS&webtoon_id=eq.$id&status=eq.published",
+            Fetch.XHR,
         ).parseAs<List<ChapterDto>>()
 
         val showSeason = chapters.mapNotNull { it.seasonOrNull }.distinct().size > 1

@@ -1,16 +1,18 @@
 package eu.kanade.tachiyomi.extension.zh.utifa
 
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.DEFAULT_CACHE_CONTROL
+import keiyoushi.network.Fetch
+import keiyoushi.network.fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonRequestBody
@@ -19,21 +21,21 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
 
 @Source
 abstract class Utifa : KeiSource() {
-
     private val apiUrl get() = "$baseUrl/api"
 
     override val supportsFilterFetching = true
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(::resignExpiredPage)
 
-    override suspend fun getPopularManga(page: Int): MangasPage = mangaList(page, orderBy = "views")
+    override suspend fun getPopularMangaList(page: Int): MangasPage = mangaList(page, orderBy = "views")
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = mangaList(page, orderBy = "updateTime")
+    override suspend fun getLatestMangaList(page: Int): MangasPage = mangaList(page, orderBy = "updateTime")
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val sort = filters.firstInstanceOrNull<SortFilter>()
@@ -59,7 +61,7 @@ abstract class Utifa : KeiSource() {
         updateStatus: String? = null,
     ): MangasPage {
         val body = MangaListBody(page, PAGE_SIZE, keyword, orderBy, order, theme, grade, updateStatus)
-        val data = client.post("$apiUrl/manga/common/list", body = body.toJsonRequestBody()).parseData<MangaPageDto>()
+        val data = client.post("$apiUrl/manga/common/list", fetch = Fetch.XHR, body = body.toJsonRequestBody()).parseData<MangaPageDto>()
         return MangasPage(data.records.map { it.toSManga(apiUrl) }, data.current < data.pages)
     }
 
@@ -69,10 +71,10 @@ abstract class Utifa : KeiSource() {
         if (segments.size != 3 || segments[0] != "manga" || segments[1] != "detail") return null
         val id = segments[2].toLongOrNull() ?: return null
         val manga = SManga.create().apply { this.url = id.toString() }
-        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -81,7 +83,7 @@ abstract class Utifa : KeiSource() {
         val url = "$apiUrl/manga/common/get".toHttpUrl().newBuilder()
             .addQueryParameter("id", manga.url)
             .build()
-        val data = client.get(url).parseData<MangaDto>()
+        val data = client.get(url, Fetch.XHR).parseData<MangaDto>()
         return SMangaUpdate(data.toSManga(apiUrl), data.chapters.map { it.toSChapter() }.reversed())
     }
 
@@ -89,7 +91,7 @@ abstract class Utifa : KeiSource() {
 
     override fun getChapterUrl(chapter: SChapter): String = "$baseUrl/manga/chapter/${chapter.url}"
 
-    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(chapterPagesUrl(chapter.url)).parseData<ChapterPagesDto>()
+    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(chapterPagesUrl(chapter.url), Fetch.XHR).parseData<ChapterPagesDto>()
         .chapters.mapIndexed { index, file -> Page(index, imageUrl = "$apiUrl${file.url}#${chapter.url}") }
 
     private fun chapterPagesUrl(chapterId: String) = "$apiUrl/manga/common/getChapterList".toHttpUrl().newBuilder()
@@ -118,7 +120,14 @@ abstract class Utifa : KeiSource() {
         val now = System.currentTimeMillis()
         resigned?.let { if (it.chapterId == chapterId && now - it.fetchedAt < RESIGNED_TTL) return it.urls }
         val urls = try {
-            val response = client.newCall(GET(chapterPagesUrl(chapterId), headers)).execute()
+            val response = client.newCall(
+                Request.Builder()
+                    .url(chapterPagesUrl(chapterId))
+                    .headers(headers)
+                    .cacheControl(DEFAULT_CACHE_CONTROL)
+                    .fetch(Fetch.XHR)
+                    .build(),
+            ).execute()
             if (!response.isSuccessful) {
                 response.close()
                 throw IOException("HTTP error ${response.code}")
@@ -133,7 +142,7 @@ abstract class Utifa : KeiSource() {
 
     private class ResignedPages(val chapterId: String, val fetchedAt: Long, val urls: List<HttpUrl>)
 
-    override suspend fun fetchFilterData(): JsonElement = client.get("$apiUrl/manga/common/categoryTree").parseData()
+    override suspend fun fetchFilterData(): JsonElement = client.get("$apiUrl/manga/common/categoryTree", Fetch.XHR).parseData()
 
     override fun getFilterList(data: JsonElement?): FilterList {
         val categories = data?.parseAs<List<CategoryDto>>() ?: return FilterList()

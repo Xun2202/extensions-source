@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.vi.leesincomic
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getArrayOrNull
 import keiyoushi.utils.obj
@@ -51,7 +52,6 @@ abstract class LeesinComic : KeiSource() {
     override fun Headers.Builder.configureHeaders(): Headers.Builder = this
         .set("X-API-KEY", "Leesin_Secret_MySQL_Key_2026")
         .set("x-api-key", "Leesin_Secret_MySQL_Key_2026")
-        .removeAll("Origin")
 
     // CDN. tachserver.online drops connections; identical paths live on tachserver.site.
     private fun String.fixImageHost(): String = replace("://tachserver.online/", "://tachserver.site/")
@@ -74,7 +74,7 @@ abstract class LeesinComic : KeiSource() {
                     ?.let { return@coroutineScope it.second }
 
                 val job = catalogJob ?: async {
-                    client.get("$baseUrl/api.php?action=get_comics")
+                    client.get("$baseUrl/api.php?action=get_comics", Fetch.XHR)
                         .parseAs<ComicsResponse>().comics
                 }.also { catalogJob = it }
 
@@ -98,16 +98,16 @@ abstract class LeesinComic : KeiSource() {
     private fun CatalogComicDto.toSManga(): SManga = SManga.create().apply {
         setUrlWithoutDomain("/truyen/$slug")
         title = this@toSManga.title
-        thumbnail_url = coverImage?.fixImageHost()
+        thumbnailUrl = coverImage?.fixImageHost()
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = fetchCatalog()
+    override suspend fun getPopularMangaList(page: Int): MangasPage = fetchCatalog()
         .sortedByDescending { it.views }
         .toMangasPage()
 
     // ============================== Latest ================================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = fetchCatalog()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = fetchCatalog()
         .sortedByDescending { it.updatedAt.parseApiDate() }
         .toMangasPage()
 
@@ -169,31 +169,31 @@ abstract class LeesinComic : KeiSource() {
         val slug = segments[1]
         if (slug.isBlank()) return null
 
-        return fetchMangaUpdate(
+        return getMangaUpdate(
             SManga.create().apply { setUrlWithoutDomain("/truyen/$slug") },
             emptyList(),
             fetchDetails = true,
             fetchChapters = false,
-        ).manga
+        ).manga()
     }
 
     // ============================== Details ===============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val slug = manga.url.slugFromUrl()
-        val comic = client.get("$baseUrl/api.php?action=get_comic&id=$slug")
+        val comic = client.get("$baseUrl/api.php?action=get_comic&id=$slug", Fetch.XHR)
             .parseAs<ComicResponse>().comic
 
         return SMangaUpdate(
             manga = manga.apply {
                 title = comic.title
-                thumbnail_url = comic.coverImage?.fixImageHost() ?: thumbnail_url
-                genre = comic.genres.joinToString()
+                thumbnailUrl = comic.coverImage?.fixImageHost() ?: thumbnailUrl
+                genres = comic.genres
                 author = comic.authors.joinToString().takeIf { it.isNotBlank() }
                 description = buildString {
                     comic.altTitles.takeIf { it.isNotEmpty() }
@@ -201,9 +201,9 @@ abstract class LeesinComic : KeiSource() {
                     comic.summary?.takeIf { it.isNotBlank() }?.let { append(it) }
                 }.trim()
                 status = when {
-                    comic.isOngoing() -> SManga.ONGOING
-                    comic.isCompleted() -> SManga.COMPLETED
-                    else -> SManga.UNKNOWN
+                    comic.isOngoing() -> SManga.Status.ONGOING
+                    comic.isCompleted() -> SManga.Status.COMPLETED
+                    else -> SManga.Status.UNKNOWN
                 }
             },
             chapters = comic.chapters
@@ -213,10 +213,10 @@ abstract class LeesinComic : KeiSource() {
     }
 
     private fun ChapterDto.toSChapter(comicSlug: String): SChapter = SChapter.create().apply {
-        setUrlWithoutDomain("/truyen/$comicSlug/chap-${chapterNumber.formatChapterNum()}")
-        name = title ?: "Chương ${chapterNumber.formatChapterNum()}"
-        chapter_number = chapterNumber?.toFloat() ?: -1f
-        date_upload = (createdAt ?: updatedAt).parseApiDate()
+        setUrlWithoutDomain("/truyen/$comicSlug/chap-${this@toSChapter.chapterNumber.formatChapterNum()}")
+        name = title ?: "Chương ${this@toSChapter.chapterNumber.formatChapterNum()}"
+        chapterNumber = this@toSChapter.chapterNumber?.toFloat() ?: -1f
+        dateUpload = (createdAt ?: updatedAt).parseApiDate()
     }
 
     private fun Double?.formatChapterNum(): String {
@@ -249,7 +249,7 @@ abstract class LeesinComic : KeiSource() {
             .addQueryParameter("chapterNumber", chapterNumber)
             .build()
 
-        val images = client.get(apiUrl).parseAs<ChapterResponse>().chapter.images
+        val images = client.get(apiUrl, Fetch.XHR).parseAs<ChapterResponse>().chapter.images
         return images.mapIndexed { index, url ->
             Page(index, imageUrl = url.fixImageHost())
         }
@@ -260,7 +260,7 @@ abstract class LeesinComic : KeiSource() {
     override val supportsFilterFetching: Boolean get() = true
 
     override suspend fun fetchFilterData(): JsonElement {
-        val root = client.get("$baseUrl/api.php?action=get_comics").parseAs<JsonElement>()
+        val root = client.get("$baseUrl/api.php?action=get_comics", Fetch.XHR).parseAs<JsonElement>()
         val genres = root.obj.getArrayOrNull("comics").orEmpty()
             .flatMap { (it as? JsonObject)?.getArrayOrNull("genres").orEmpty() }
             .mapNotNull { it.stringOrNull?.trim() }

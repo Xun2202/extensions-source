@@ -4,20 +4,21 @@ import android.content.SharedPreferences
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
-import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.DEFAULT_CACHE_CONTROL
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.GraphQLException
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
@@ -40,7 +41,6 @@ import kotlin.time.Duration.Companion.seconds
 abstract class AllManga :
     KeiSource(),
     ConfigurableSource {
-
     private val apiDomain get() = "api.mkissa.net"
 
     private val apiUrl get() = "https://$apiDomain/api"
@@ -54,7 +54,7 @@ abstract class AllManga :
 
     override fun getHomeUrl(): String = "$baseUrl/manga"
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val payload = graphQLBody(
             query = POPULAR_QUERY,
             variables = PopularVariables(
@@ -67,7 +67,7 @@ abstract class AllManga :
             ),
         )
 
-        client.post(apiUrl, payload).use { response ->
+        client.post(apiUrl, Fetch.XHR, payload).use { response ->
             val data = response.parseGraphQLAs<PopularData>()
 
             val mangaList = data.popular.mangas
@@ -79,7 +79,7 @@ abstract class AllManga :
         }
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getSearchMangaList(page, "", FilterList())
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList())
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val payload = graphQLBody(
@@ -101,7 +101,7 @@ abstract class AllManga :
             ),
         )
 
-        client.post(apiUrl, payload).use { response ->
+        client.post(apiUrl, Fetch.XHR, payload).use { response ->
             val data = response.parseGraphQLAs<SearchData>()
 
             val mangaList = data.mangas.edges
@@ -121,7 +121,7 @@ abstract class AllManga :
             this.url = id
         }
 
-        return fetchMangaUpdate(tmpManga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+        return getMangaUpdate(tmpManga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
     }
 
     override fun getFilterList(data: JsonElement?) = getFilters()
@@ -135,7 +135,7 @@ abstract class AllManga :
         "$baseUrl/manga/${manga.url}"
     } + "?fromSearch=1"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -168,7 +168,7 @@ abstract class AllManga :
         for (attempt in 0..MAX_RETRIES) {
             if (attempt > 0) delay(retryDelay)
             try {
-                val result = client.post(apiUrl, payload).parseGraphQLAs<MangaUpdateData>()
+                val result = client.post(apiUrl, Fetch.XHR, payload).parseGraphQLAs<MangaUpdateData>()
                 if (result.manga != null) {
                     data = result
                     break
@@ -197,9 +197,9 @@ abstract class AllManga :
 
     override val supportsRelatedMangas get() = true
 
-    override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> {
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> {
         val related = manga.memo["relatedMangas"]?.parseAs<List<Related>>().orEmpty()
-        val genres = manga.genre?.split(", ").orEmpty().filter { it in genreList }
+        val genres = manga.genres.filter { it in genreList }
         val fewerGenres = genres.shuffled().take(genres.size / 2)
 
         if (related.isEmpty() && genres.isEmpty()) return emptyList()
@@ -225,7 +225,7 @@ abstract class AllManga :
             ),
         )
 
-        val data = client.post(apiUrl, payload).parseGraphQLAs<RelatedData>()
+        val data = client.post(apiUrl, Fetch.XHR, payload).parseGraphQLAs<RelatedData>()
 
         return (data.mangasWithIds.orEmpty() + data.search?.edges.orEmpty() + data.fewerGenresSearch?.edges.orEmpty())
             .distinctBy { it.id }
@@ -253,7 +253,7 @@ abstract class AllManga :
         val mangaUrl = "$baseUrl/manga/$mangaId?fromSearch=1"
         val chapterUrl = getChapterUrl(chapter).toHttpUrl().encodedPath
 
-        val document = client.get(mangaUrl, ensureSuccess = false).use { response ->
+        val document = client.get(mangaUrl, Fetch.DOCUMENT, ensureSuccess = false).use { response ->
             if (!response.isSuccessful) {
                 if (response.code == 403 || response.code == 503) {
                     throw Exception("Solve captcha in WebView and retry")
@@ -271,7 +271,7 @@ abstract class AllManga :
                         Response.prototype.json = function() {
                             return originalJson.call(this).then(data => {
                                 if (data && data.chapterPages) {
-                                    window.$interfaceName.post(JSON.stringify(data));
+                                    window.$interfaceName.postMessage(JSON.stringify(data));
                                 }
                                 return data;
                             });
@@ -282,7 +282,7 @@ abstract class AllManga :
                             apply(target, thisArg, args) {
                                 const result = Reflect.apply(target, thisArg, args);
                                 if (result && result.chapterPages) {
-                                    window.$interfaceName.post(args[0]);
+                                    window.$interfaceName.postMessage(String(args[0]));
                                 }
                                 return result;
                             }
@@ -343,7 +343,7 @@ abstract class AllManga :
                 })();
             """.trimIndent()
 
-            jsBridge(interfaceName) {
+            webMessageBridge(interfaceName, setOf(baseUrl)) {
                 wvChapterUrl = null
                 resolve(it)
             }
@@ -416,17 +416,21 @@ abstract class AllManga :
         }
     }
 
-    override fun imageRequest(page: Page): Request {
+    override fun getImageRequest(page: Page): Request {
         val quality = preferences.imageQuality
 
         if (quality == IMAGE_QUALITY_PREF_DEFAULT) {
-            return super.imageRequest(page)
+            return super.getImageRequest(page)
         }
 
         val oldUrl = imageQualityRegex.find(page.imageUrl!!)!!.groupValues[1]
         val newUrl = "$IMAGE_CDN/$oldUrl?w=$quality"
 
-        return GET(newUrl, headers)
+        return Request.Builder()
+            .url(newUrl)
+            .headers(headers)
+            .cacheControl(DEFAULT_CACHE_CONTROL)
+            .build()
     }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {

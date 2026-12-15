@@ -2,14 +2,15 @@ package eu.kanade.tachiyomi.extension.id.omicaso
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -26,12 +27,12 @@ import java.time.format.DateTimeFormatter
 @Source
 abstract class Omicaso : KeiSource() {
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val catalog = client.get("$baseUrl/api/manga.php?page=1&limit=1&mode=all").parseAs<CatalogDto>()
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val catalog = client.get("$baseUrl/api/manga.php?page=1&limit=1&mode=all", Fetch.XHR).parseAs<CatalogDto>()
         return MangasPage(catalog.sections.trending.all.map { it.toSManga() }, false)
     }
 
-    override suspend fun getLatestUpdates(page: Int) = getSearchMangaList(page, "", FilterList())
+    override suspend fun getLatestMangaList(page: Int) = getSearchMangaList(page, "", FilterList())
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val url = "$baseUrl/api/manga.php".toHttpUrl().newBuilder().apply {
@@ -45,26 +46,26 @@ abstract class Omicaso : KeiSource() {
             if (query.isNotBlank()) addQueryParameter("q", query.trim())
         }.build()
 
-        val catalog = client.get(url).parseAs<CatalogDto>()
+        val catalog = client.get(url, Fetch.XHR).parseAs<CatalogDto>()
         return MangasPage(catalog.items.map { it.toSManga() }, catalog.hasMore)
     }
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host != baseUrl.toHttpUrl().host) return null
         val slug = url.queryParameter("slug") ?: url.queryParameter("manga") ?: return null
-        return parseMangaDetails(client.get(mangaPageUrl(slug)).asJsoup(), slug)
+        return parseMangaDetails(client.get(mangaPageUrl(slug), Fetch.DOCUMENT).asJsoup(), slug)
     }
 
     override fun getMangaUrl(manga: SManga) = mangaPageUrl(manga.slug())
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val slug = manga.slug()
-        val document = client.get("${mangaPageUrl(slug)}&order=desc").asJsoup()
+        val document = client.get("${mangaPageUrl(slug)}&order=desc", Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(
             manga = parseMangaDetails(document, slug),
             chapters = parseChapterList(document),
@@ -74,16 +75,15 @@ abstract class Omicaso : KeiSource() {
     private fun parseMangaDetails(document: Document, slug: String) = SManga.create().apply {
         url = slug
         title = document.selectFirst("h1")!!.text()
-        thumbnail_url = document.selectFirst(".detail-poster img")?.attr("abs:src")
+        thumbnailUrl = document.selectFirst(".detail-poster img")?.attr("abs:src")
         author = document.statValue("Author")
         artist = document.statValue("Artist")
-        genre = (document.select(".detail-rating-line a").map { it.text() } + listOfNotNull(document.statValue("Type")))
-            .joinToString()
+        genres = (document.select(".detail-rating-line a").map { it.text() } + listOfNotNull(document.statValue("Type")))
         status = when (document.statValue("Status")?.lowercase()) {
-            "ongoing" -> SManga.ONGOING
-            "completed" -> SManga.COMPLETED
-            "hiatus" -> SManga.ON_HIATUS
-            else -> SManga.UNKNOWN
+            "ongoing" -> SManga.Status.ONGOING
+            "completed" -> SManga.Status.COMPLETED
+            "hiatus" -> SManga.Status.ON_HIATUS
+            else -> SManga.Status.UNKNOWN
         }
         description = buildString {
             document.selectFirst(".synopsis-box p")?.text()?.let { append(it) }
@@ -99,12 +99,12 @@ abstract class Omicaso : KeiSource() {
         SChapter.create().apply {
             setUrlWithoutDomain(element.attr("abs:href"))
             name = element.selectFirst("strong")!!.text()
-            date_upload = dateFormat.tryParseDateTime(element.selectFirst("time")?.attr("datetime"), zone)
+            dateUpload = dateFormat.tryParseDateTime(element.selectFirst("time")?.attr("datetime"), zone)
         }
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         return document.select("img[data-reader-image]").mapIndexed { index, img ->
             Page(index, imageUrl = img.attr("abs:src"))
         }
@@ -112,7 +112,7 @@ abstract class Omicaso : KeiSource() {
 
     override val supportsFilterFetching = true
 
-    override suspend fun fetchFilterData() = client.get(baseUrl).asJsoup()
+    override suspend fun fetchFilterData() = client.get(baseUrl, Fetch.DOCUMENT).asJsoup()
         .select("select[data-genre-select] option[value~=.+]")
         .map { GenreDto(it.text().replace(genreCountRegex, ""), it.attr("value")) }
         .toJsonElement()

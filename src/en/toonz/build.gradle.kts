@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "Toonz/Toonx"
-    versionCode = 5
+    versionCode = 8
     contentWarning = ContentWarning.MIXED
-    libVersion = "1.6"
 
     source {
         name = "Toonz"
@@ -19,6 +18,12 @@ keiyoushi {
     source {
         name = "Toonx"
         baseUrl = "https://toonx.to"
+        lang = "en"
+    }
+
+    source {
+        name = "LewdManhwa"
+        baseUrl = "https://lewdmanhwa.com"
         lang = "en"
     }
 
@@ -34,5 +39,10 @@ keiyoushi {
         host("toonx.to")
         path("/comic/..*")
         path("/adult/..*")
+    }
+
+    deeplink {
+        host("lewdmanhwa.com")
+        path("/webtoon/..*")
     }
 }

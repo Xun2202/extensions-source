@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.tr.mangadusleri
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.tryParseDate
@@ -52,22 +53,22 @@ abstract class Mangadusleri : KeiSource() {
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int) = getSearchMangaList(page, "", FilterList(SortFilter()))
+    override suspend fun getPopularMangaList(page: Int) = getSearchMangaList(page, "", FilterList(SortFilter()))
 
     // ============================== Latest ================================
 
-    override suspend fun getLatestUpdates(page: Int) = getSearchMangaList(page, "", FilterList())
+    override suspend fun getLatestMangaList(page: Int) = getSearchMangaList(page, "", FilterList())
 
     // ============================== Search ================================
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.pathSegments.count(String::isNotBlank) < 2) return null
-        return fetchMangaUpdate(
+        return getMangaUpdate(
             SManga.create().apply { this.url = url.encodedPath },
             emptyList(),
             true,
             false,
-        ).manga
+        ).manga()
     }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -97,7 +98,7 @@ abstract class Mangadusleri : KeiSource() {
             }
         }
 
-        return parseBrowsePage(client.get(url))
+        return parseBrowsePage(client.get(url, Fetch.DOCUMENT))
     }
 
     // ============================== Manga List ============================
@@ -111,7 +112,7 @@ abstract class Mangadusleri : KeiSource() {
             SManga.create().apply {
                 setUrlWithoutDomain(mangaLink.absUrl("href"))
                 title = mangaTitle
-                thumbnail_url = element.selectFirst("img.recent-card-img")?.let { img ->
+                thumbnailUrl = element.selectFirst("img.recent-card-img")?.let { img ->
                     img.absUrl("data-src").ifEmpty { img.absUrl("src") }
                 }
             }
@@ -125,23 +126,22 @@ abstract class Mangadusleri : KeiSource() {
 
     override val supportRelatedMangasBySearch = true
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val doc = client.get(getMangaUrl(manga)).asJsoup()
+        val doc = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         return SMangaUpdate(parseDetails(doc), parseChapters(doc))
     }
 
     private fun parseDetails(document: Document) = SManga.create().apply {
         title = document.selectFirst("div.info-col h1")!!.text()
-        thumbnail_url = document.selectFirst("img.manga-cover-big")?.absUrl("src")
-        genre = document.select("a[href*=genre.php] span")
-            .joinToString { it.text().trim() }
-            .ifEmpty { null }
+        thumbnailUrl = document.selectFirst("img.manga-cover-big")?.absUrl("src")
+        genres = document.select("a[href*=genre.php] span")
+            .map { it.text() }
         author = document.select("div:containsOwn(Yazar)").first()?.nextElementSibling()?.text()
         artist = document.select("div:containsOwn(Çizer)").first()?.nextElementSibling()?.text()
         description = document.selectFirst("div.info-col .manga-summary-box")?.text()?.trim()
@@ -149,14 +149,14 @@ abstract class Mangadusleri : KeiSource() {
         setUrlWithoutDomain(document.location())
     }
 
-    private fun parseStatus(element: Element?): Int = when {
-        element?.hasClass("status-ongoing") == true -> SManga.ONGOING
-        element?.hasClass("status-completed") == true -> SManga.COMPLETED
+    private fun parseStatus(element: Element?): SManga.Status = when {
+        element?.hasClass("status-ongoing") == true -> SManga.Status.ONGOING
+        element?.hasClass("status-completed") == true -> SManga.Status.COMPLETED
 
-        element?.text()?.contains("Devam Ediyor", ignoreCase = true) == true -> SManga.ONGOING
-        element?.text()?.contains("Tamamlandı", ignoreCase = true) == true -> SManga.COMPLETED
+        element?.text()?.contains("Devam Ediyor", ignoreCase = true) == true -> SManga.Status.ONGOING
+        element?.text()?.contains("Tamamlandı", ignoreCase = true) == true -> SManga.Status.COMPLETED
 
-        else -> SManga.UNKNOWN
+        else -> SManga.Status.UNKNOWN
     }
 
     // ============================== Chapters ==============================
@@ -169,12 +169,12 @@ abstract class Mangadusleri : KeiSource() {
 
             val dateText = element.select("div > span").last()?.text()
 
-            dateText?.let { date_upload = parseDate(it) }
+            dateText?.let { dateUpload = parseDate(it) }
         }
     }.reversed()
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         val images = document.select("img[alt*='Manga Sayfası'], img[alt*='Resmi']")
 
         return images.mapIndexedNotNull { index, element ->

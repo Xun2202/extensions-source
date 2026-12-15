@@ -3,14 +3,15 @@ package eu.kanade.tachiyomi.extension.tr.araznovel
 import android.util.Base64
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.WebViewTimeoutException
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstance
@@ -27,9 +28,9 @@ abstract class ArazNovel : KeiSource() {
 
     private val apiUrl get() = "$baseUrl/wp-json/aotori/v1/serie"
 
-    override suspend fun getPopularManga(page: Int) = browse(page, "views")
+    override suspend fun getPopularMangaList(page: Int) = browse(page, "views")
 
-    override suspend fun getLatestUpdates(page: Int) = browse(page, "latest")
+    override suspend fun getLatestMangaList(page: Int) = browse(page, "latest")
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         if (query.isBlank()) return browse(page, filters.firstInstance<SortFilter>().value)
@@ -37,7 +38,7 @@ abstract class ArazNovel : KeiSource() {
         val url = "$apiUrl/search".toHttpUrl().newBuilder()
             .addQueryParameter("query", query)
             .build()
-        val mangas = client.get(url).parseAs<List<SerieDto>>().map { it.toSManga() }
+        val mangas = client.get(url, Fetch.XHR).parseAs<List<SerieDto>>().map { it.toSManga() }
         return MangasPage(mangas, false)
     }
 
@@ -46,7 +47,7 @@ abstract class ArazNovel : KeiSource() {
             .addQueryParameter("orderby", orderBy)
             .addQueryParameter("page", page.toString())
             .build()
-        val result = client.get(url).parseAs<SerieListDto>()
+        val result = client.get(url, Fetch.XHR).parseAs<SerieListDto>()
         return MangasPage(result.items.map { it.toSManga() }, result.hasMore)
     }
 
@@ -63,21 +64,21 @@ abstract class ArazNovel : KeiSource() {
             .addQueryParameter("slug", segments[1])
             .addQueryParameter("_fields", "id")
             .build()
-        val id = client.get(wpUrl).parseAs<List<WpMangaDto>>().firstOrNull()?.id ?: return null
-        return client.get("$apiUrl/$id").parseAs<SerieDetailsDto>().toSManga()
+        val id = client.get(wpUrl, Fetch.XHR).parseAs<List<WpMangaDto>>().firstOrNull()?.id ?: return null
+        return client.get("$apiUrl/$id", Fetch.XHR).parseAs<SerieDetailsDto>().toSManga()
     }
 
     override fun getMangaUrl(manga: SManga) = "$baseUrl/series/${manga.memo["slug"]!!.string}/"
 
     override fun getChapterUrl(chapter: SChapter) = "$baseUrl/series/${chapter.memo["series"]!!.string}/${chapter.memo["slug"]!!.string}/"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val serie = client.get("$apiUrl/${manga.url}").parseAs<SerieDetailsDto>()
+        val serie = client.get("$apiUrl/${manga.url}", Fetch.XHR).parseAs<SerieDetailsDto>()
         return SMangaUpdate(
             serie.toSManga(),
             serie.chapters.map { it.toSChapter(serie.slug) },
@@ -86,7 +87,7 @@ abstract class ArazNovel : KeiSource() {
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val chapterUrl = getChapterUrl(chapter)
-        var document = client.get(chapterUrl).asJsoup()
+        var document = client.get(chapterUrl, Fetch.DOCUMENT).asJsoup()
         if (document.selectFirst(".cf-turnstile, .g-recaptcha") != null) {
             document = passGate(chapterUrl).asJsoup(chapterUrl)
         }

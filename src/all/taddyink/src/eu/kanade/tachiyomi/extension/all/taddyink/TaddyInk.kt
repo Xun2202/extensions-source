@@ -5,15 +5,16 @@ import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
@@ -44,9 +45,9 @@ abstract class TaddyInk :
         }.also(screen::addPreference)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$baseUrl/feeds/directory/list".toHttpUrl().newBuilder()
             .addQueryParameter("lang", taddyLang)
             .addQueryParameter("taddyType", "comicseries")
@@ -55,7 +56,7 @@ abstract class TaddyInk :
             .addQueryParameter("limit", POPULAR_MANGA_LIMIT.toString())
             .build()
 
-        return parseManga(client.get(url).parseAs())
+        return parseManga(client.get(url, Fetch.XHR).parseAs())
     }
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
@@ -63,7 +64,7 @@ abstract class TaddyInk :
         // pathSegments[1] is the slug used to identify the comic
         url.pathSegments.getOrNull(1) ?: return null
 
-        val comic = client.get(url).parseAs<Comic>()
+        val comic = client.get(url, Fetch.XHR).parseAs<Comic>()
         return TaddyUtils.getManga(comic).apply { this.url = url.toString() }
     }
 
@@ -92,7 +93,7 @@ abstract class TaddyInk :
             url.addQueryParameter("tags", tagFilter.state)
         }
 
-        return parseManga(client.get(url.build()).parseAs())
+        return parseManga(client.get(url.build(), Fetch.XHR).parseAs())
     }
 
     private fun parseManga(comicSeries: ComicResults): MangasPage {
@@ -101,13 +102,13 @@ abstract class TaddyInk :
         return MangasPage(mangas, hasNextPage)
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val comic = client.get(manga.url).parseAs<Comic>()
+        val comic = client.get(manga.url, Fetch.XHR).parseAs<Comic>()
         val sssUrl = comic.url
         val issues = comic.issues.orEmpty()
 
@@ -115,8 +116,8 @@ abstract class TaddyInk :
             SChapter.create().apply {
                 url = "$sssUrl#${chapter.identifier}"
                 name = chapter.name
-                date_upload = Instant.tryParse(chapter.datePublished)
-                chapter_number = (issues.size - i).toFloat()
+                dateUpload = Instant.tryParse(chapter.datePublished)
+                chapterNumber = (issues.size - i).toFloat()
             }
         }
 
@@ -125,7 +126,7 @@ abstract class TaddyInk :
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val issueUuid = chapter.url.substringAfterLast("#")
-        val comic = client.get(chapter.url).parseAs<Comic>()
+        val comic = client.get(chapter.url, Fetch.XHR).parseAs<Comic>()
 
         val issue = comic.issues.orEmpty().firstOrNull { it.identifier == issueUuid }
 

@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "Niadd"
-    versionCode = 1
+    versionCode = 7
     contentWarning = ContentWarning.MIXED
-    libVersion = "1.6"
 
     val subdomains = mapOf(
         "pt-BR" to "br",
@@ -27,5 +26,6 @@ keiyoushi {
     }
     deeplink {
         path("/manga/..*\\.html")
+        path("/original/..*\\.html")
     }
 }

@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "Nicomanga"
-    versionCode = 15
+    versionCode = 17
     contentWarning = ContentWarning.MIXED
-    libVersion = "1.6"
 
     source {
         lang = "ja"

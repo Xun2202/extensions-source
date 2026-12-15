@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.en.pornhwadbreader
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.extractNextJs
 import keiyoushi.utils.parseAs
@@ -31,9 +32,9 @@ abstract class PornhwadbReader : KeiSource() {
 
     override val supportsFilterFetching = true
 
-    override suspend fun getPopularManga(page: Int) = browse(page) { addQueryParameter("sort", "read") }
+    override suspend fun getPopularMangaList(page: Int) = browse(page) { addQueryParameter("sort", "read") }
 
-    override suspend fun getLatestUpdates(page: Int) = browse(page) {}
+    override suspend fun getLatestMangaList(page: Int) = browse(page) {}
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList) = browse(page) {
         if (query.isNotBlank()) addQueryParameter("q", query.trim())
@@ -53,7 +54,7 @@ abstract class PornhwadbReader : KeiSource() {
         SManga.create().apply {
             url = link.absUrl("href").toHttpUrl().pathSegments[1]
             title = link.text()
-            thumbnail_url = card.selectFirst("img")?.absUrl("src")
+            thumbnailUrl = card.selectFirst("img")?.absUrl("src")
         }
     }
 
@@ -66,7 +67,7 @@ abstract class PornhwadbReader : KeiSource() {
 
     override fun getMangaUrl(manga: SManga) = "$baseUrl/series/${manga.url}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -81,10 +82,10 @@ abstract class PornhwadbReader : KeiSource() {
         return SManga.create().apply {
             url = document.selectFirst("link[rel=canonical]")!!.absUrl("href").toHttpUrl().pathSegments[1]
             title = main.selectFirst("h1#series-title")!!.text()
-            thumbnail_url = main.selectFirst(".series-cover img")?.absUrl("src")
+            thumbnailUrl = main.selectFirst(".series-cover img")?.absUrl("src")
             author = main.select("p.credits > span:containsOwn(Story) a").joinToString { it.text() }.ifEmpty { null }
             artist = main.select("p.credits > span:containsOwn(Art) a").joinToString { it.text() }.ifEmpty { null }
-            genre = main.select("ul[aria-label=Genres] a").joinToString { it.text() }.ifEmpty { null }
+            genres = main.select("ul[aria-label=Genres] a").map { it.text() }
             status = parseStatus(main.selectFirst("dt:containsOwn(Status) + dd")?.text())
             description = buildString {
                 main.selectFirst(".synopsis > p")?.textOrNull()?.let(::append)
@@ -97,18 +98,18 @@ abstract class PornhwadbReader : KeiSource() {
         }
     }
 
-    private fun parseStatus(status: String?): Int {
-        val lowercase = status?.lowercase() ?: return SManga.UNKNOWN
+    private fun parseStatus(status: String?): SManga.Status {
+        val lowercase = status?.lowercase() ?: return SManga.Status.UNKNOWN
         return when {
-            "ongoing" in lowercase -> SManga.ONGOING
-            "completed" in lowercase -> SManga.COMPLETED
-            "hiatus" in lowercase -> SManga.ON_HIATUS
-            "cancel" in lowercase -> SManga.CANCELLED
-            else -> SManga.UNKNOWN
+            "ongoing" in lowercase -> SManga.Status.ONGOING
+            "completed" in lowercase -> SManga.Status.COMPLETED
+            "hiatus" in lowercase -> SManga.Status.ON_HIATUS
+            "cancel" in lowercase -> SManga.Status.CANCELLED
+            else -> SManga.Status.UNKNOWN
         }
     }
 
-    override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> {
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> {
         val similar = fetchDocument(getMangaUrl(manga)).selectFirst("section[aria-labelledby=similar-heading]")
         return similar?.let(::parseCards).orEmpty()
     }
@@ -121,7 +122,7 @@ abstract class PornhwadbReader : KeiSource() {
         return editions.flatMap { chapters ->
             var position = Float.MAX_VALUE
             chapters.map { chapter ->
-                if (chapter.chapter_number >= 0) position = chapter.chapter_number
+                if (chapter.chapterNumber >= 0) position = chapter.chapterNumber
                 position to chapter
             }
         }.sortedByDescending { it.first }.map { it.second }
@@ -141,13 +142,13 @@ abstract class PornhwadbReader : KeiSource() {
         return SChapter.create().apply {
             setUrlWithoutDomain(link.absUrl("href"))
             name = link.selectFirst(".chapter-title")!!.ownText()
-            chapter_number = element.attr("data-number").toFloatOrNull() ?: -1f
-            date_upload = Instant.tryParse(link.selectFirst("time")?.attr("datetime"))
-            scanlator = link.attr("data-edition").replaceFirstChar { it.uppercase() }
+            chapterNumber = element.attr("data-number").toFloatOrNull() ?: -1f
+            dateUpload = Instant.tryParse(link.selectFirst("time")?.attr("datetime"))
+            scanlators = listOf(link.attr("data-edition").replaceFirstChar { it.uppercase() })
         }
     }
 
-    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter))
+    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter), Fetch.DOCUMENT)
         .extractNextJs<ReaderChapter> { it is JsonObject && "edition" in it && it["pages"] is JsonArray }!!
         .toPages()
 
@@ -176,7 +177,7 @@ abstract class PornhwadbReader : KeiSource() {
         )
     }
 
-    private suspend fun fetchDocument(url: String) = client.get(url).asJsoup().apply { resolveStreamedSegments() }
+    private suspend fun fetchDocument(url: String) = client.get(url, Fetch.DOCUMENT).asJsoup().apply { resolveStreamedSegments() }
 
     // React streams late Suspense content into hidden `S:n` divs and moves each one into its
     // `P:n` placeholder with JS, do the same so parts of a card aren't left elsewhere in the page

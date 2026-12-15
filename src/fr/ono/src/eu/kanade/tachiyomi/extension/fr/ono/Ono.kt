@@ -4,18 +4,19 @@ import android.content.SharedPreferences
 import android.util.Base64
 import androidx.preference.CheckBoxPreference
 import androidx.preference.PreferenceScreen
-import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
+import keiyoushi.network.fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.extractNextJs
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.graphQLBody
@@ -26,6 +27,7 @@ import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.Response
 import java.io.IOException
@@ -134,15 +136,15 @@ abstract class Ono :
 
     // =============================== Popular ==============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val body = graphQLBody(query = RANKING_QUERY, operationName = "getCatalogRanking")
-        val series = client.post(apiUrl, gqlHeaders, body)
+        val series = client.post(apiUrl, gqlHeaders, Fetch.XHR, body)
             .parseGraphQLAs<RankingData>()
             .getCatalogRanking?.series!!
         val mangas = series.map { s ->
             SManga.create().apply {
                 title = s.title
-                thumbnail_url = s.imageURL
+                thumbnailUrl = s.imageURL
                 setUrlWithoutDomain("/${contentPath(s.contentType)}/${s.slug}")
             }
         }
@@ -151,7 +153,7 @@ abstract class Ono :
 
     // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     // =============================== Search ===============================
 
@@ -161,13 +163,13 @@ abstract class Ono :
             operationName = "searchCatalogByTerm",
             variables = SearchVariables(query),
         )
-        val series = client.post(apiUrl, gqlHeaders, body)
+        val series = client.post(apiUrl, gqlHeaders, Fetch.XHR, body)
             .parseGraphQLAs<SearchCatalogData>()
             .searchCatalogByTerm?.series!!
         val mangas = series.map { s ->
             SManga.create().apply {
                 title = s.title
-                thumbnail_url = "https://catalog.ono.live/master/contents/${s.id}/thumbnail"
+                thumbnailUrl = "https://catalog.ono.live/master/contents/${s.id}/thumbnail"
                 setUrlWithoutDomain("/${contentPath(s.contentType)}/${s.slug}")
             }
         }
@@ -178,16 +180,16 @@ abstract class Ono :
 
     private suspend fun seriesDetail(manga: SManga): SeriesDetail {
         val url = (baseUrl + manga.url).toHttpUrl()
-        client.get(url, rscHeaders).extractNextJs<SeriesDetail>()?.let { return it }
+        client.get(url, rscHeaders, Fetch.XHR).extractNextJs<SeriesDetail>()?.let { return it }
 
         // RSC payload can be partial on client-side navigation; retry cache-busted.
         val retryUrl = url.newBuilder()
             .addQueryParameter("_", System.currentTimeMillis().toString())
             .build()
-        return client.get(retryUrl, rscHeaders, CacheControl.FORCE_NETWORK).extractNextJs<SeriesDetail>()!!
+        return client.get(retryUrl, rscHeaders, Fetch.XHR, CacheControl.FORCE_NETWORK).extractNextJs<SeriesDetail>()!!
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -198,16 +200,16 @@ abstract class Ono :
 
         val updatedManga = SManga.create().apply {
             title = series.title
-            thumbnail_url = series.cover
+            thumbnailUrl = series.cover
             author = series.contributors.joinToString { it.name }.ifBlank { null }
             artist = author
             description = listOfNotNull(
                 series.punchline?.trim()?.takeIf { it.isNotEmpty() },
                 series.summary?.trim()?.takeIf { it.isNotEmpty() },
             ).joinToString("\n\n").ifBlank { null }
-            genre = (series.genres.map { it.label } + series.tags.map { it.label })
+            genres = (series.genres.map { it.label } + series.tags.map { it.label })
                 .mapNotNull { it.trim().takeIf { g -> g.isNotEmpty() } }
-                .joinToString { it.replaceFirstChar { c -> c.titlecase(Locale.FRENCH) } }
+                .map { it.replaceFirstChar { c -> c.titlecase(Locale.FRENCH) } }
             status = parseStatus(series.publicationStatus)
             setUrlWithoutDomain("/$path/${series.slug}")
         }
@@ -232,21 +234,21 @@ abstract class Ono :
                         isPremium -> "🔒 $label"
                         else -> label
                     }
-                    chapter_number = el.num.toFloatOrNull() ?: -1f
+                    chapterNumber = el.num.toFloatOrNull() ?: -1f
                     setUrlWithoutDomain("/$path/${series.slug}/${el.num}")
                 }
             }
-            .sortedByDescending { it.chapter_number }
+            .sortedByDescending { it.chapterNumber }
 
         return SMangaUpdate(updatedManga, chapterList)
     }
 
-    private fun parseStatus(status: String?): Int = when (status?.trim()?.uppercase()) {
-        "ONGOING" -> SManga.ONGOING
-        "FINISHED" -> SManga.COMPLETED
-        "HIATUS" -> SManga.ON_HIATUS
-        "UNPUBLISHED" -> SManga.CANCELLED
-        else -> SManga.UNKNOWN
+    private fun parseStatus(status: String?): SManga.Status = when (status?.trim()?.uppercase()) {
+        "ONGOING" -> SManga.Status.ONGOING
+        "FINISHED" -> SManga.Status.COMPLETED
+        "HIATUS" -> SManga.Status.ON_HIATUS
+        "UNPUBLISHED" -> SManga.Status.CANCELLED
+        else -> SManga.Status.UNKNOWN
     }
 
     // =============================== Pages ================================
@@ -256,7 +258,7 @@ abstract class Ono :
         val num = segments.last()
         val slug = segments[segments.size - 2]
 
-        val payload = fetchReadingSession(num, slug) { client.post(apiUrl, gqlHeaders, it) }
+        val payload = fetchReadingSession(num, slug) { client.post(apiUrl, gqlHeaders, Fetch.XHR, it) }
 
         when (payload.__typename) {
             "SessionStarted" -> {}
@@ -352,7 +354,14 @@ abstract class Ono :
         response.close()
 
         val payload = fetchReadingSession(num, slug) {
-            client.newCall(POST(apiUrl, gqlHeaders, it)).execute()
+            client.newCall(
+                Request.Builder()
+                    .url(apiUrl)
+                    .headers(gqlHeaders)
+                    .post(it)
+                    .fetch(Fetch.XHR)
+                    .build(),
+            ).execute()
         }
         val freshPages = payload.publicationMetadata?.pages
             ?: throw IOException("Pas de pages dans la session rafraîchie")

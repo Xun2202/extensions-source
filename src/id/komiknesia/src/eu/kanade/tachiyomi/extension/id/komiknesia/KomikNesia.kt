@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.id.komiknesia
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.aesCbc
 import keiyoushi.utils.aesDecrypt
 import keiyoushi.utils.parseAs
@@ -54,13 +55,13 @@ abstract class KomikNesia : KeiSource() {
     // Popular
     // ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(OrderFilter().apply { state = 2 }))
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(OrderFilter().apply { state = 2 }))
 
     // ===============================
     // Latest
     // ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getSearchMangaList(page, "", FilterList())
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList())
 
     // ===============================
     // Search
@@ -96,7 +97,7 @@ abstract class KomikNesia : KeiSource() {
             }
         }.build()
 
-        val payload = client.get(url).parseAs<PayloadDto<List<MangaDto>>>()
+        val payload = client.get(url, Fetch.XHR).parseAs<PayloadDto<List<MangaDto>>>()
         val mangas = payload.data.map { it.toSManga() }
         val hasNextPage = payload.meta?.let { it.page < it.totalPages } ?: false
         return MangasPage(mangas, hasNextPage)
@@ -106,14 +107,14 @@ abstract class KomikNesia : KeiSource() {
     // Details
     // ===============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val slug = manga.url.removePrefix("/komik/").removePrefix("/")
-        val payload = client.get("$apiUrl/comic/$slug")
+        val payload = client.get("$apiUrl/comic/$slug", Fetch.XHR)
             .parseAs<PayloadDto<MangaDto>>()
         return SMangaUpdate(
             payload.data.toSManga().apply { initialized = true },
@@ -126,7 +127,7 @@ abstract class KomikNesia : KeiSource() {
         val pathSegments = url.pathSegments.filter { it.isNotEmpty() }
         if (pathSegments.firstOrNull() != "komik") return null
         val slug = pathSegments.getOrNull(1) ?: return null
-        val payload = client.get("$apiUrl/comic/$slug")
+        val payload = client.get("$apiUrl/comic/$slug", Fetch.XHR)
             .parseAs<PayloadDto<MangaDto>>()
         payload.data.toSManga().apply { initialized = true }
     }.getOrNull()
@@ -141,7 +142,7 @@ abstract class KomikNesia : KeiSource() {
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val slug = chapter.url.removePrefix("/view/").removePrefix("/")
-        val payload = client.get("$apiUrl/chapters/slug/$slug")
+        val payload = client.get("$apiUrl/chapters/slug/$slug", Fetch.XHR)
             .parseAs<PayloadDto<PageListDto>>()
         return payload.data.images.mapIndexed { idx, img ->
             Page(idx, imageUrl = img)
@@ -154,7 +155,7 @@ abstract class KomikNesia : KeiSource() {
 
     override val supportsFilterFetching = true
 
-    override suspend fun fetchFilterData(): JsonElement = client.get("$apiUrl/contents/genres").parseAs()
+    override suspend fun fetchFilterData(): JsonElement = client.get("$apiUrl/contents/genres", Fetch.XHR).parseAs()
 
     override fun getFilterList(data: JsonElement?): FilterList {
         val genres = data?.parseAs<PayloadDto<List<GenreDto>>>()?.data

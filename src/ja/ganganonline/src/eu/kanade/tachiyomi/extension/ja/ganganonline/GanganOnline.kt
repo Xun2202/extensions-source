@@ -2,14 +2,15 @@ package eu.kanade.tachiyomi.extension.ja.ganganonline
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.parseAs
@@ -21,21 +22,21 @@ import okhttp3.Response
 abstract class GanganOnline : KeiSource() {
     override val supportsLatest = false
 
-    override suspend fun getPopularManga(page: Int): MangasPage = client.get("$baseUrl/rensai").parseMangaList()
+    override suspend fun getPopularMangaList(page: Int): MangasPage = client.get("$baseUrl/rensai", Fetch.DOCUMENT).parseMangaList()
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         if (query.isNotBlank()) {
             val url = "$baseUrl/search/result".toHttpUrl().newBuilder()
                 .addQueryParameter("keyword", query)
                 .build()
-            return client.get(url).parseMangaList()
+            return client.get(url, Fetch.DOCUMENT).parseMangaList()
         }
 
         val filter = filters.firstInstance<CategoryFilter>()
         val url = baseUrl.toHttpUrl().newBuilder()
             .addPathSegments(filter.toUriPart().removePrefix("/"))
             .build()
-        return client.get(url).parseMangaList()
+        return client.get(url, Fetch.DOCUMENT).parseMangaList()
     }
 
     private fun Response.parseMangaList(): MangasPage {
@@ -74,13 +75,13 @@ abstract class GanganOnline : KeiSource() {
         return MangasPage(mangas!!, false)
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val response = client.get(getMangaUrl(manga))
+        val response = client.get(getMangaUrl(manga), Fetch.DOCUMENT)
         val mangaUrl = response.request.url.toString()
             .substringBefore("/chapter")
             .substringAfter(baseUrl)
@@ -95,7 +96,7 @@ abstract class GanganOnline : KeiSource() {
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val data = client.get(getChapterUrl(chapter)).parseAsNextData<PageListDto>()
+        val data = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).parseAsNextData<PageListDto>()
         return data.pages.mapIndexed { i, page ->
             val imageUrl = (page.image ?: page.linkImage)!!.imageUrl
             Page(i, imageUrl = baseUrl + imageUrl)
@@ -122,5 +123,5 @@ abstract class GanganOnline : KeiSource() {
         return script.parseAs<NextData<T>>().props.pageProps.data
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 }

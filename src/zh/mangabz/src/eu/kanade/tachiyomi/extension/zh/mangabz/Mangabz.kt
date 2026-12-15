@@ -3,17 +3,18 @@ package eu.kanade.tachiyomi.extension.zh.mangabz
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
 import keiyoushi.lib.unpacker.SubstringExtractor
 import keiyoushi.lib.unpacker.Unpacker
+import keiyoushi.network.Fetch
 import keiyoushi.network.addCookie
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
@@ -62,20 +63,20 @@ abstract class Mangabz :
         append(old, 0, old.length - 3).append(urlSuffix)
     }
 
-    private suspend fun getMangaList(url: String): MangasPage = parseMangaList(client.get(url).asJsoup()).apply {
+    private suspend fun getMangaList(url: String): MangasPage = parseMangaList(client.get(url, Fetch.DOCUMENT).asJsoup()).apply {
         for (manga in mangas) manga.stripMirror()
     }
 
-    override suspend fun getPopularManga(page: Int) = getMangaList("$baseUrl/manga-list-p$page/")
+    override suspend fun getPopularMangaList(page: Int) = getMangaList("$baseUrl/manga-list-p$page/")
 
-    override suspend fun getLatestUpdates(page: Int) = getMangaList("$baseUrl/manga-list-0-0-2-p$page/")
+    override suspend fun getLatestMangaList(page: Int) = getMangaList("$baseUrl/manga-list-0-0-2-p$page/")
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (MIRRORS.none { it.domain == url.host }) return null
         val titleId = url.pathSegments[0]
         val mirrorPath = "$titleId/".toMirror()
 
-        val document = client.get("$baseUrl/$mirrorPath").asJsoup()
+        val document = client.get("$baseUrl/$mirrorPath", Fetch.DOCUMENT).asJsoup()
         return SManga.create().apply {
             this.url = document.location().removePrefix(baseUrl)
             parseDetails(document)
@@ -85,7 +86,7 @@ abstract class Mangabz :
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         if (query.isEmpty()) {
             val ids = parseFilterList(filters)
-            if (ids.isEmpty()) return getPopularManga(page)
+            if (ids.isEmpty()) return getPopularMangaList(page)
 
             return getMangaList("$baseUrl/manga-list-$ids-p$page/")
         }
@@ -97,16 +98,18 @@ abstract class Mangabz :
         return getMangaList(url.toString())
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(baseUrl + manga.url.toMirror()).asJsoup()
+        val document = client.get(baseUrl + manga.url.toMirror(), Fetch.DOCUMENT).asJsoup()
         manga.parseDetails(document)
         return SMangaUpdate(manga, parseChapterList(document))
     }
+
+    override fun getMangaUrl(manga: SManga) = baseUrl + manga.url.toMirror()
 
     override fun parseDescription(element: Element, title: String, details: Elements): String {
         val text = element.ownText()
@@ -145,7 +148,7 @@ abstract class Mangabz :
             cache = realCache
         }
 
-        val script = client.get(page.url).use { Unpacker.unpack(it.body.string()) }
+        val script = client.get(page.url, Fetch.SCRIPT).use { Unpacker.unpack(it.body.string()) }
         val parser = SubstringExtractor(script)
         val prefix = parser.substringBetween("pix=\"", "\"")
         // 2 pages, or 15 if server cache is ready
@@ -160,7 +163,7 @@ abstract class Mangabz :
 
     override val supportsFilterFetching get() = true
 
-    override suspend fun fetchFilterData(): JsonElement = parseCategories(client.get("$baseUrl/manga-list-p1/").asJsoup()).toJsonElement()
+    override suspend fun fetchFilterData(): JsonElement = parseCategories(client.get("$baseUrl/manga-list-p1/", Fetch.DOCUMENT).asJsoup()).toJsonElement()
 
     override fun getFilterList(data: JsonElement?) = getFilterListInternal(data?.parseAs<List<CategoryData>>())
 

@@ -1,25 +1,21 @@
 package eu.kanade.tachiyomi.extension.es.ikigaimangas
 
-import android.content.SharedPreferences
-import androidx.preference.PreferenceScreen
-import androidx.preference.SwitchPreferenceCompat
-import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.addCookie
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstance
-import keiyoushi.utils.getPreferences
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.runWebView
 import keiyoushi.utils.tryParseDate
@@ -34,7 +30,6 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.nodes.Element
 import java.text.Normalizer
@@ -43,33 +38,20 @@ import java.util.Locale
 import kotlin.time.Duration.Companion.seconds
 
 @Source
-abstract class IkigaiMangas :
-    KeiSource(),
-    ConfigurableSource {
-
+abstract class IkigaiMangas : KeiSource() {
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addCookie("is-adult-enabled" to "true")
         .rateLimit(1, 2.seconds) { it.host == baseUrl.toHttpUrl().host }
 
     private val imageCdnUrl: String = "https://image2.ikigaimangas.cloud"
 
-    private val preferences = getPreferences()
-
-    override fun Headers.Builder.configureHeaders() = apply {
-        set("Sec-Fetch-Dest", "document")
-        set("Sec-Fetch-Mode", "navigate")
-        set("Sec-Fetch-Site", "cross-site")
-    }
-
     private val dateFormat = DateTimeFormatter.ofPattern("EEE MMM dd yyyy HH:mm:ss 'GMT'Z", Locale.ENGLISH)
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        fetchDomainUrl()
-
-        val document = client.get("$baseUrl/clasificacion/").asJsoup()
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val document = client.get("$baseUrl/clasificacion/", Fetch.DOCUMENT).asJsoup()
 
         val mangaList = document.select("div.grid > div.card").map { element ->
             SManga.create().apply {
-                thumbnail_url = element.selectFirst("img")?.attr("abs:src")
+                thumbnailUrl = element.selectFirst("img")?.attr("abs:src")
                 title = element.selectFirst(".card-body .card-title")!!.text()
                 url = element.selectFirst(".card-actions > a.btn[href]")!!.seriesSlug()
             }
@@ -77,17 +59,15 @@ abstract class IkigaiMangas :
         return MangasPage(mangaList, false)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        fetchDomainUrl()
-
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val latestUrl = baseUrl.toHttpUrl().newBuilder()
             .addQueryParameter("pagina", page.toString())
             .build()
-        val document = client.get(latestUrl).asJsoup()
+        val document = client.get(latestUrl, Fetch.DOCUMENT).asJsoup()
 
         val mangaList = document.select("section[aria-labelledby=new-chapters-heading] > ul.grid:last-of-type a.card").map { element ->
             SManga.create().apply {
-                thumbnail_url = element.selectFirst("img")?.attr("abs:src")
+                thumbnailUrl = element.selectFirst("img")?.attr("abs:src")
                 title = element.selectFirst(".card-body .card-title")!!.text()
                 url = element.seriesSlug()
             }
@@ -97,8 +77,6 @@ abstract class IkigaiMangas :
     }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
-        fetchDomainUrl()
-
         if (query.isNotEmpty()) {
             return qwikDataParse(query, filters.firstInstance<ContentFilter>(), getQuerySeriesList(), page)
         }
@@ -132,11 +110,11 @@ abstract class IkigaiMangas :
 
         searchUrl.addQueryParameter("pagina", page.toString())
 
-        val document = client.get(searchUrl.build()).asJsoup()
+        val document = client.get(searchUrl.build(), Fetch.DOCUMENT).asJsoup()
 
         val mangaList = document.select("section[aria-labelledby=archive-heading] > ul.grid a.card").map { element ->
             SManga.create().apply {
-                thumbnail_url = element.selectFirst("img")?.attr("abs:src")
+                thumbnailUrl = element.selectFirst("img")?.attr("abs:src")
                 title = element.selectFirst("h3")!!.text()
                 url = element.seriesSlug()
             }
@@ -153,7 +131,9 @@ abstract class IkigaiMangas :
     }
 
     private suspend fun fetchQuerySeriesList(): List<QwikSeriesDto> {
-        val url = getQfuncUrlFromWebView(baseUrl, headers)
+        // The WebView skips the client's base url lookup
+        val homeUrl = client.get(baseUrl, Fetch.DOCUMENT).use { it.request.url.toString() }
+        val url = getQfuncUrlFromWebView(homeUrl, headers)
         val qfunc = url.queryParameter("qfunc")!!
         val payload = """{"_entry":"1","_objs":["\u0002_#s_$qfunc",["0"]]}"""
         val body = payload.toRequestBody()
@@ -161,7 +141,7 @@ abstract class IkigaiMangas :
             .set("X-QRL", qfunc)
             .set("Content-Type", "application/qwik-json")
             .build()
-        return client.post(url, headers, body).parseAs<QwikData>().parseAsList<QwikSeriesDto>()
+        return client.post(url, headers, Fetch.XHR, body).parseAs<QwikData>().parseAsList<QwikSeriesDto>()
     }
 
     private fun qwikDataParse(query: String, contentFilter: ContentFilter, seriesList: List<QwikSeriesDto>, page: Int): MangasPage {
@@ -185,70 +165,64 @@ abstract class IkigaiMangas :
 
     override fun getMangaUrl(manga: SManga) = "$baseUrl/series/${manga.url}/"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        fetchDomainUrl()
-
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val mainContent = document.selectFirst("main")!!
-        val updatedManga = SManga.create().apply {
-            title = mainContent.selectFirst(".card-body .card-title")!!.text()
-            thumbnail_url = mainContent.selectFirst("article.card figure > img")?.attr("abs:src")
-            description = mainContent.selectFirst(".card-body > p")?.text()
-            status = parseStatus(mainContent.selectFirst("figure > ul a[href*=?estados]")?.text())
-            genre = mainContent.select(".card-body > ul > li > a[href*=?generos]").joinToString { it.text() }
-        }
-
-        if (!fetchChapters) {
-            return SMangaUpdate(
-                manga = updatedManga,
-                chapters = chapters,
-            )
-        }
-
-        val firstPageChapters = document
-            .select("section.card > ul.grid a.card")
-            .map(::chapterFromElement)
-
-        val lastPage = document.select("nav[aria-label=pagination] > a[q:key^=page-]").lastOrNull()
-            ?.attr("q:key")?.let {
-                it.substringAfter("-").toIntOrNull()
-            } ?: 1
-
-        val remainingChapters = coroutineScope {
-            (2..lastPage).map { page ->
-                async {
-                    val url = getMangaUrl(manga)
-                        .toHttpUrl()
-                        .newBuilder()
-                        .addQueryParameter("pagina", page.toString())
-                        .build()
-
-                    client.get(url).asJsoup()
-                        .select("section.card > ul.grid a.card")
-                        .map(::chapterFromElement)
-                }
-            }.awaitAll()
-        }.flatten()
-
-        val chapterList = firstPageChapters + remainingChapters
 
         return SMangaUpdate(
-            manga = updatedManga,
-            chapters = chapterList,
+            manga = SManga.create().apply {
+                title = mainContent.selectFirst(".card-body .card-title")!!.text()
+                thumbnailUrl = mainContent.selectFirst("article.card figure > img")?.attr("abs:src")
+                description = mainContent.selectFirst(".card-body > p")?.text()
+                status = parseStatus(mainContent.selectFirst("figure > ul a[href*=?estados]")?.text())
+                genres = mainContent.select(".card-body > ul > li > a[href*=?generos]").map { it.text() }
+            },
+            chapters = {
+                if (!fetchChapters) {
+                    chapters
+                } else {
+                    val firstPageChapters = document
+                        .select("section.card > ul.grid a.card")
+                        .map(::chapterFromElement)
+
+                    val lastPage = document.select("nav[aria-label=pagination] > a[q:key^=page-]").lastOrNull()
+                        ?.attr("q:key")?.let {
+                            it.substringAfter("-").toIntOrNull()
+                        } ?: 1
+
+                    val remainingChapters = coroutineScope {
+                        (2..lastPage).map { page ->
+                            async {
+                                val url = getMangaUrl(manga)
+                                    .toHttpUrl()
+                                    .newBuilder()
+                                    .addQueryParameter("pagina", page.toString())
+                                    .build()
+
+                                client.get(url, Fetch.DOCUMENT).asJsoup()
+                                    .select("section.card > ul.grid a.card")
+                                    .map(::chapterFromElement)
+                            }
+                        }.awaitAll()
+                    }.flatten()
+
+                    firstPageChapters + remainingChapters
+                }
+            },
         )
     }
 
-    private fun parseStatus(status: String?): Int = when (status?.lowercase()) {
-        "cancelada" -> SManga.CANCELLED
-        "completa" -> SManga.COMPLETED
-        "en curso" -> SManga.ONGOING
-        "hiatus" -> SManga.ON_HIATUS
-        else -> SManga.UNKNOWN
+    private fun parseStatus(status: String?): SManga.Status = when (status?.lowercase()) {
+        "cancelada" -> SManga.Status.CANCELLED
+        "completa" -> SManga.Status.COMPLETED
+        "en curso" -> SManga.Status.ONGOING
+        "hiatus" -> SManga.Status.ON_HIATUS
+        else -> SManga.Status.UNKNOWN
     }
 
     private fun Element.seriesSlug() = absUrl("href").toHttpUrl().pathSegments[1]
@@ -257,23 +231,15 @@ abstract class IkigaiMangas :
         setUrlWithoutDomain(element.attr("abs:href"))
         name = element.selectFirst(".card-body .card-title")!!.text()
         val dateString = element.selectFirst("time")?.attr("datetime")?.substringBeforeLast("(")?.trim()
-        date_upload = dateFormat.tryParseDate(dateString)
+        dateUpload = dateFormat.tryParseDate(dateString)
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        fetchDomainUrl()
-
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         return document.select("section div > img").mapIndexed { i, element ->
             Page(i, imageUrl = element.attr("abs:src"))
         }
     }
-
-    override fun imageRequest(page: Page): Request = super.imageRequest(page).newBuilder()
-        .header("Sec-Fetch-Dest", "image")
-        .header("Sec-Fetch-Mode", "no-cors")
-        .header("Sec-Fetch-Site", "cross-site")
-        .build()
 
     override fun getFilterList(data: JsonElement?) = FilterList(
         ContentFilter(),
@@ -283,17 +249,6 @@ abstract class IkigaiMangas :
         StatusFilter("Estados", getStatusFilters()),
         GenreFilter("Géneros", getGenreFilters()),
     )
-
-    override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        SwitchPreferenceCompat(screen.context).apply {
-            key = FETCH_DOMAIN_PREF
-            title = "Buscar dominio automáticamente"
-            summary = "Intenta buscar el dominio automáticamente al abrir la fuente."
-            setDefaultValue(true)
-        }.also { screen.addPreference(it) }
-    }
-
-    private fun SharedPreferences.fetchDomainPref() = getBoolean(FETCH_DOMAIN_PREF, true)
 
     private suspend fun getQfuncUrlFromWebView(
         url: String,
@@ -353,32 +308,16 @@ abstract class IkigaiMangas :
         loadUrl(url)
     }
 
-    private val domainMutex = Mutex()
-    private var domainFetched = false
-
-    private suspend fun fetchDomainUrl() {
-        if (domainFetched || !preferences.fetchDomainPref()) return
-        domainMutex.withLock {
-            if (domainFetched || !preferences.fetchDomainPref()) return
-
-            try {
-                val initClient = network.client
-                val headers = super.headersBuilder().build()
-                val document = initClient.get("https://ikigaimangas.com", headers).asJsoup()
-                val scriptUrl = document.selectFirst("button[on:click]:containsOwn(Ir al sitio)")?.attr("on:click")
-                    ?: return
-                val script = initClient.get("https://ikigaimangas.com/build/$scriptUrl", headers).body.string()
-                val domain = script.substringAfter("i(\"").substringBefore("\"")
-                val host = initClient.get(domain, headers, ensureSuccess = false).use { it.request.url.host }
-                preferences.edit().putString(BASE_URL_PREF, "https://$host").apply()
-                domainFetched = true
-            } catch (_: Exception) {}
-        }
+    override suspend fun fetchBaseUrls(client: OkHttpClient): List<String> {
+        val document = client.get(DOMAIN_URL, Fetch.DOCUMENT).asJsoup()
+        val scriptUrl = document.selectFirst("button[on:click]:containsOwn(Ir al sitio)")!!.attr("on:click")
+        val script = client.get("$DOMAIN_URL/build/$scriptUrl", Fetch.SCRIPT).body.string()
+        val domain = script.substringAfter("i(\"").substringBefore("\"")
+        return listOf(client.get(domain, Fetch.DOCUMENT).use { it.request.url.toString() })
     }
 
     companion object {
-        private const val BASE_URL_PREF = "overrideBaseUrl"
-        private const val FETCH_DOMAIN_PREF = "fetchDomain"
+        private const val DOMAIN_URL = "https://ikigaimangas.com"
         private const val PAGE_SIZE = 20
         private val DIACRITICS_REGEX = Regex("""\p{Mn}+""")
     }

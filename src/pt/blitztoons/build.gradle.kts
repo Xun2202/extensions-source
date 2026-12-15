@@ -1,0 +1,24 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
+plugins {
+    alias(kei.plugins.extension)
+}
+
+keiyoushi {
+    name = "Blitz Toons"
+    versionCode = 3
+    contentWarning = ContentWarning.SAFE
+
+    source {
+        lang = "pt-BR"
+        baseUrl = "https://blitztoons.com"
+    }
+
+    deeplink {
+        host("blitztoons.com")
+        host("www.blitztoons.com")
+        path("/obra/..*")
+        path("/ler/..*")
+        path("/obras")
+    }
+}

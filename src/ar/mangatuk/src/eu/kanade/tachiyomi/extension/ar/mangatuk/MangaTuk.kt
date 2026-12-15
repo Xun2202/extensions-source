@@ -2,14 +2,15 @@ package eu.kanade.tachiyomi.extension.ar.mangatuk
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import kotlinx.serialization.json.JsonElement
@@ -19,12 +20,11 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 
 @Source
 abstract class MangaTuk : KeiSource() {
-
     private val apiUrl = "https://api.mangatuk.com/api"
 
-    override suspend fun getPopularManga(page: Int) = search(page, "", "popular", null)
+    override suspend fun getPopularMangaList(page: Int) = search(page, "", "popular", null)
 
-    override suspend fun getLatestUpdates(page: Int) = search(page, "", "latest_updates", null)
+    override suspend fun getLatestMangaList(page: Int) = search(page, "", "latest_updates", null)
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val sort = filters.firstInstanceOrNull<SortFilter>()?.value ?: "popular"
@@ -40,7 +40,7 @@ abstract class MangaTuk : KeiSource() {
             addQueryParameter("limit", PAGE_SIZE.toString())
             addQueryParameter("offset", ((page - 1) * PAGE_SIZE).toString())
         }.build()
-        val result = client.get(url).parseAs<SeriesListDto>()
+        val result = client.get(url, Fetch.XHR).parseAs<SeriesListDto>()
         return MangasPage(result.data.map { it.toSManga() }, page * PAGE_SIZE < result.total)
     }
 
@@ -53,27 +53,27 @@ abstract class MangaTuk : KeiSource() {
         if (url.host != baseUrl.toHttpUrl().host) return null
         val segments = url.pathSegments.filter(String::isNotBlank)
         if (segments.size < 2 || segments[0] !in setOf("series", "manga")) return null
-        return client.get("$apiUrl/catalog/series/by-slug/${segments[1]}").parseAs<SeriesDto>().toSMangaDetails()
+        return client.get("$apiUrl/catalog/series/by-slug/${segments[1]}", Fetch.XHR).parseAs<SeriesDto>().toSMangaDetails()
     }
 
     override fun getMangaUrl(manga: SManga) = "$baseUrl/series/${manga.memo["slug"]!!.jsonPrimitive.content}"
 
     override fun getChapterUrl(chapter: SChapter) = "$baseUrl/series/${chapter.memo["series"]!!.jsonPrimitive.content}/${chapter.memo["slug"]!!.jsonPrimitive.content}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val series = client.get("$apiUrl/catalog/series/${manga.url}").parseAs<SeriesDto>()
+        val series = client.get("$apiUrl/catalog/series/${manga.url}", Fetch.XHR).parseAs<SeriesDto>()
         return SMangaUpdate(
             series.toSMangaDetails(),
             series.chapters.filterNot { it.locked }.map { it.toSChapter(series.slug) }.reversed(),
         )
     }
 
-    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get("$apiUrl/catalog/chapters/${chapter.url}/pages")
+    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get("$apiUrl/catalog/chapters/${chapter.url}/pages", Fetch.XHR)
         .parseAs<List<PageDto>>()
         .mapIndexed { i, page -> Page(i, imageUrl = page.imageUrl) }
 

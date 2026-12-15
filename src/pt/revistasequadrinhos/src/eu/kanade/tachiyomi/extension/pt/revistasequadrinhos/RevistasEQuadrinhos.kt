@@ -2,15 +2,16 @@ package eu.kanade.tachiyomi.extension.pt.revistasequadrinhos
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
-import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.source.model.UpdateStrategy
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.tryParse
@@ -23,7 +24,7 @@ import kotlin.time.Instant
 abstract class RevistasEQuadrinhos : KeiSource() {
 
     // ============================== Popular ==============================
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = baseUrl.toHttpUrl().newBuilder().apply {
             addPathSegment("category")
             addPathSegment("popular-comics")
@@ -37,7 +38,7 @@ abstract class RevistasEQuadrinhos : KeiSource() {
     }
 
     private suspend fun fetchMangaList(url: HttpUrl): MangasPage {
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
 
         val mangas = document.select("ul.videos > li").map { element ->
             val a = element.selectFirst("a.titulo") ?: throw Exception("Manga URL is mandatory")
@@ -46,7 +47,7 @@ abstract class RevistasEQuadrinhos : KeiSource() {
             SManga.create().apply {
                 title = a.text()
                 setUrlWithoutDomain(a.attr("href"))
-                thumbnail_url = img?.attr("abs:src")
+                thumbnailUrl = img?.attr("abs:src")
             }
         }
 
@@ -55,7 +56,7 @@ abstract class RevistasEQuadrinhos : KeiSource() {
     }
 
     // ============================== Latest ===============================
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = baseUrl.toHttpUrl().newBuilder().apply {
             if (page > 1) {
                 addPathSegment("page")
@@ -104,13 +105,13 @@ abstract class RevistasEQuadrinhos : KeiSource() {
     }
 
     // ============================== Details ==============================
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val response = client.get(getMangaUrl(manga))
+        val response = client.get(getMangaUrl(manga), Fetch.DOCUMENT)
         val chapterUrl = response.request.url.encodedPath
         val document = response.asJsoup()
 
@@ -118,18 +119,18 @@ abstract class RevistasEQuadrinhos : KeiSource() {
             url = manga.url
             title = document.selectFirst(".post-conteudo h1")?.text() ?: throw Exception("Manga title is mandatory")
             description = document.select(".post-texto p").joinToString("\n") { it.text() }
-            genre = document.select(".post-tags a").joinToString { it.text() }
-            thumbnail_url = document.selectFirst("meta[property=og:image]")?.attr("content")
+            genres = document.select(".post-tags a").map { it.text() }
+            thumbnailUrl = document.selectFirst("meta[property=og:image]")?.attr("content")
 
             // Site treats each post/comic as a single entity, usually completed once uploaded.
-            status = SManga.COMPLETED
-            update_strategy = UpdateStrategy.ONLY_FETCH_ONCE
+            status = SManga.Status.COMPLETED
+            updateStrategy = UpdateStrategy.ONLY_FETCH_ONCE
         }
 
         val chapter = SChapter.create().apply {
             name = "Capítulo Único"
             url = chapterUrl
-            date_upload = Instant.tryParse(document.selectFirst("meta[property=article:published_time]")?.attr("content"))
+            dateUpload = Instant.tryParse(document.selectFirst("meta[property=article:published_time]")?.attr("content"))
         }
 
         return SMangaUpdate(details, listOf(chapter))
@@ -137,7 +138,7 @@ abstract class RevistasEQuadrinhos : KeiSource() {
 
     // =============================== Pages ===============================
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
 
         val gallery = document.select("div.dgwt-jg-gallery figure.dgwt-jg-item a")
         if (gallery.isNotEmpty()) {

@@ -2,14 +2,15 @@ package eu.kanade.tachiyomi.extension.all.cosplaytele
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -30,7 +31,7 @@ abstract class CosplayTele : KeiSource() {
 
     // ========================= Popular =========================
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$baseUrl/wp-json/wordpress-popular-posts/v1/popular-posts".toHttpUrl().newBuilder()
             .addQueryParameter("offset", (page * popularPageLimit).toString())
             .addQueryParameter("limit", popularPageLimit.toString())
@@ -40,12 +41,12 @@ abstract class CosplayTele : KeiSource() {
             .addQueryParameter("_fields", "title,link,_embedded,_links.wp:featuredmedia")
             .build()
 
-        val result = client.get(url).parseAs<List<PopularPostDto>>()
+        val result = client.get(url, Fetch.XHR).parseAs<List<PopularPostDto>>()
         val mangas = result.map { item ->
             SManga.create().apply {
                 title = item.title.rendered
                 setUrlWithoutDomain(item.link)
-                thumbnail_url = item.embedded?.featuredMedia?.getOrNull(0)?.sourceUrl
+                thumbnailUrl = item.embedded?.featuredMedia?.getOrNull(0)?.sourceUrl
             }
         }
         return MangasPage(mangas, mangas.size >= popularPageLimit)
@@ -53,7 +54,7 @@ abstract class CosplayTele : KeiSource() {
 
     // ========================= Latest =========================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = parseMangaList(client.get("$baseUrl/page/$page/").asJsoup())
+    override suspend fun getLatestMangaList(page: Int): MangasPage = parseMangaList(client.get("$baseUrl/page/$page/", Fetch.DOCUMENT).asJsoup())
 
     // ========================= Search =========================
 
@@ -73,9 +74,9 @@ abstract class CosplayTele : KeiSource() {
                     addPathSegment(page.toString())
                 }
             }.build()
-            parseMangaList(client.get(paginatedUrl).asJsoup())
+            parseMangaList(client.get(paginatedUrl, Fetch.DOCUMENT).asJsoup())
         } else {
-            val manga = mangaDetailsParse(client.get(url).asJsoup()).apply {
+            val manga = mangaDetailsParse(client.get(url, Fetch.DOCUMENT).asJsoup()).apply {
                 setUrlWithoutDomain(url.toString())
             }
             MangasPage(listOf(manga), false)
@@ -101,16 +102,16 @@ abstract class CosplayTele : KeiSource() {
                     .addQueryParameter("s", query)
                     .build()
             }
-            else -> return getLatestUpdates(page)
+            else -> return getLatestMangaList(page)
         }
 
-        return parseMangaList(client.get(url).asJsoup())
+        return parseMangaList(client.get(url, Fetch.DOCUMENT).asJsoup())
     }
 
     private fun parseMangaList(document: Document): MangasPage {
         val mangas = document.select("main div.box").map { element ->
             SManga.create().apply {
-                thumbnail_url = element.selectFirst("img")?.attr("abs:src")
+                thumbnailUrl = element.selectFirst("img")?.attr("abs:src")
                 val linkEl = element.selectFirst("h5 a") ?: throw Exception("Title is mandatory")
                 title = linkEl.text()
                 setUrlWithoutDomain(linkEl.attr("abs:href"))
@@ -122,20 +123,20 @@ abstract class CosplayTele : KeiSource() {
 
     // ========================= Details & Chapters =========================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val response = client.get(getMangaUrl(manga))
+        val response = client.get(getMangaUrl(manga), Fetch.DOCUMENT)
         val path = response.request.url.encodedPath
         val document = response.asJsoup()
 
         val chapter = SChapter.create().apply {
             name = "Gallery"
             url = path
-            date_upload = document.selectFirst("time.updated")?.attr("datetime")?.let { getDate(it) } ?: 0L
+            dateUpload = document.selectFirst("time.updated")?.attr("datetime")?.let { getDate(it) } ?: 0L
         }
 
         return SMangaUpdate(mangaDetailsParse(document), listOf(chapter))
@@ -144,8 +145,8 @@ abstract class CosplayTele : KeiSource() {
     private fun mangaDetailsParse(document: Document): SManga = SManga.create().apply {
         title = document.selectFirst(".entry-title")?.text() ?: throw Exception("Title is mandatory")
         description = title
-        genre = getTags(document).joinToString(", ") { it.first }
-        status = SManga.COMPLETED
+        genres = getTags(document).map { it.first }
+        status = SManga.Status.COMPLETED
     }
 
     private fun getTags(document: Element): List<Pair<String, String>> = document.select("#main a").filter { a ->
@@ -158,7 +159,7 @@ abstract class CosplayTele : KeiSource() {
 
     // ========================= Pages =========================
 
-    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter)).asJsoup().select(".gallery-item img").mapIndexed { i, element ->
+    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup().select(".gallery-item img").mapIndexed { i, element ->
         Page(i, imageUrl = element.attr("abs:src"))
     }
 
@@ -166,7 +167,7 @@ abstract class CosplayTele : KeiSource() {
 
     override val supportsFilterFetching = true
 
-    override suspend fun fetchFilterData(): JsonElement = getTags(client.get("$baseUrl/explore-categories/").asJsoup())
+    override suspend fun fetchFilterData(): JsonElement = getTags(client.get("$baseUrl/explore-categories/", Fetch.DOCUMENT).asJsoup())
         .filter { it.first.isNotEmpty() }
         .toJsonElement()
 

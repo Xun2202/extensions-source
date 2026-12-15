@@ -2,14 +2,15 @@ package eu.kanade.tachiyomi.extension.en.myhentaicomics
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import kotlinx.serialization.json.JsonElement
@@ -22,11 +23,11 @@ abstract class MyHentaiComics : KeiSource() {
     // =============================== Popular ================================
 
     // Popular = most viewed
-    override suspend fun getPopularManga(page: Int): MangasPage = parseComicListing("$baseUrl/views/$page".toHttpUrl())
+    override suspend fun getPopularMangaList(page: Int): MangasPage = parseComicListing("$baseUrl/views/$page".toHttpUrl())
 
     // =============================== Latest =================================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = parseComicListing("$baseUrl/gallery/$page".toHttpUrl())
+    override suspend fun getLatestMangaList(page: Int): MangasPage = parseComicListing("$baseUrl/gallery/$page".toHttpUrl())
 
     // =============================== Search =================================
 
@@ -66,13 +67,13 @@ abstract class MyHentaiComics : KeiSource() {
     // =========================== Comic Listing ==============================
 
     private suspend fun parseComicListing(url: HttpUrl): MangasPage {
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
 
         val mangas = document.select("li.item:not(.image-block) .comic-inner a").map { el ->
             SManga.create().apply {
                 setUrlWithoutDomain(el.absUrl("href"))
                 title = el.select("h2.comic-name").text()
-                thumbnail_url = el.select("img").first()?.absUrl("src")?.encodeSpaces()
+                thumbnailUrl = el.select("img").first()?.absUrl("src")?.encodeSpaces()
             }
         }
 
@@ -82,13 +83,13 @@ abstract class MyHentaiComics : KeiSource() {
 
     // =========================== Manga Details ==============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val descriptionDiv = document.selectFirst("div.comic-description")
 
         val categories = descriptionDiv
@@ -113,9 +114,9 @@ abstract class MyHentaiComics : KeiSource() {
 
         val updatedManga = manga.apply {
             title = descriptionDiv?.selectFirst("h1")?.text() ?: title
-            thumbnail_url = document.selectFirst("div.comic-cover img")?.absUrl("src")?.encodeSpaces()
-            genre = (categories + artists + groups).joinToString(", ")
-            status = SManga.COMPLETED
+            thumbnailUrl = document.selectFirst("div.comic-cover img")?.absUrl("src")?.encodeSpaces()
+            genres = (categories + artists + groups)
+            status = SManga.Status.COMPLETED
             description = buildString {
                 if (artists.isNotEmpty()) appendLine("Artists: ${artists.joinToString(", ")}")
                 if (groups.isNotEmpty()) appendLine("Groups: ${groups.joinToString(", ")}")
@@ -136,8 +137,8 @@ abstract class MyHentaiComics : KeiSource() {
             SChapter.create().apply {
                 url = "/gallery/show/$comicId/1"
                 name = "Chapter 1"
-                chapter_number = 1f
-                date_upload = 0L
+                chapterNumber = 1f
+                dateUpload = 0L
             },
         )
 
@@ -147,7 +148,7 @@ abstract class MyHentaiComics : KeiSource() {
     // ============================== Page List ===============================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
 
         // The comic ID from the request URL: /gallery/show/59109/1
         val comicId = document.location()

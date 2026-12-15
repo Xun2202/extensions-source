@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.all.foamgirl
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.tryParseDate
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -26,12 +27,12 @@ abstract class FoamGirl : KeiSource() {
 
     // ============================== Popular ======================================
 
-    override suspend fun getPopularManga(page: Int): MangasPage = parseMangaList(client.get("$baseUrl/page/$page").asJsoup())
+    override suspend fun getPopularMangaList(page: Int): MangasPage = parseMangaList(client.get("$baseUrl/page/$page", Fetch.DOCUMENT).asJsoup())
 
     private fun parseMangaList(document: Document): MangasPage {
         val mangas = document.select(".update_area .i_list").map { element ->
             SManga.create().apply {
-                thumbnail_url = element.select("img").attr("data-original")
+                thumbnailUrl = element.select("img").attr("data-original")
                 title = element.select("a.meta-title").text()
                 setUrlWithoutDomain(element.select("a").attr("href"))
                 initialized = true
@@ -43,7 +44,7 @@ abstract class FoamGirl : KeiSource() {
 
     // ============================== Latest ======================================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     // ============================== Search ======================================
 
@@ -55,12 +56,12 @@ abstract class FoamGirl : KeiSource() {
             addQueryParameter("s", query)
         }.build()
 
-        return parseMangaList(client.get(url).asJsoup())
+        return parseMangaList(client.get(url, Fetch.DOCUMENT).asJsoup())
     }
 
     // ============================== Details ======================================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -68,12 +69,12 @@ abstract class FoamGirl : KeiSource() {
     ): SMangaUpdate {
         if (!fetchChapters) return SMangaUpdate(manga, chapters)
 
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val chapter = SChapter.create().apply {
             setUrlWithoutDomain(document.select("link[rel=canonical]").attr("abs:href"))
-            chapter_number = 0F
+            chapterNumber = 0F
             name = "GALLERY"
-            date_upload = DATE_FORMAT.tryParseDate(document.select("span.image-info-time").text().substring(1))
+            dateUpload = DATE_FORMAT.tryParseDate(document.select("span.image-info-time").text().substring(1))
         }
 
         return SMangaUpdate(manga, listOf(chapter))
@@ -83,7 +84,7 @@ abstract class FoamGirl : KeiSource() {
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val allPages = mutableListOf<Page>()
-        var document = client.get(getChapterUrl(chapter)).asJsoup()
+        var document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         var pageIndex = 0
 
         while (true) {
@@ -96,7 +97,7 @@ abstract class FoamGirl : KeiSource() {
                 ?.takeIf { HAS_NEXT_PAGE_REGEX in it }
                 ?: break
 
-            document = client.get(nextPageUrl).asJsoup()
+            document = client.get(nextPageUrl, Fetch.DOCUMENT).asJsoup()
         }
 
         return allPages

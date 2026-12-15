@@ -6,18 +6,19 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
 import keiyoushi.lib.i18n.Intl
+import keiyoushi.network.Fetch
 import keiyoushi.network.addCookie
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
@@ -72,24 +73,24 @@ abstract class Honeytoon :
 
     // Popular
 
-    override suspend fun getPopularManga(page: Int): MangasPage = mangaParse(client.get("$baseUrl$langPath/ranking").asJsoup(), ".section.popular")
+    override suspend fun getPopularMangaList(page: Int): MangasPage = mangaParse(client.get("$baseUrl$langPath/ranking", Fetch.DOCUMENT).asJsoup(), ".section.popular")
 
     // Latest
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = mangaParse(client.get("$baseUrl$langPath/ranking").asJsoup(), ".section.new")
+    override suspend fun getLatestMangaList(page: Int): MangasPage = mangaParse(client.get("$baseUrl$langPath/ranking", Fetch.DOCUMENT).asJsoup(), ".section.new")
 
     // Search
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host != baseUrl.toHttpUrl().host) return null
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         return SManga.create().apply {
             this.url = url.encodedPath
             parseDetails(document)
             // The manga page has really large cover images,
             // so covers from 'popular', 'latest' and 'search' are prioritized everywhere else.
-            thumbnail_url = document.selectFirst(".comic-book-img img")?.absUrl("src")
+            thumbnailUrl = document.selectFirst(".comic-book-img img")?.absUrl("src")
         }
     }
 
@@ -98,10 +99,10 @@ abstract class Honeytoon :
             .add("query", query)
             .build()
 
-        val mangas = client.post("$baseUrl$langPath/api/comic/search", headers, form).parseAs<List<SearchDto>>().map {
+        val mangas = client.post("$baseUrl$langPath/api/comic/search", headers, Fetch.XHR, form).parseAs<List<SearchDto>>().map {
             SManga.create().apply {
                 title = Jsoup.parseBodyFragment(it.title).selectFirst("body")!!.ownText()
-                thumbnail_url = "https://pic.honeytoon.com/${it.image}"
+                thumbnailUrl = "https://pic.honeytoon.com/${it.image}"
                 url = it.link
             }
         }
@@ -111,13 +112,13 @@ abstract class Honeytoon :
 
     // Details & Chapters
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val dateFormat = dateFormat
 
         val chapterList = document.select(".comic-list-items > a")
@@ -131,7 +132,7 @@ abstract class Honeytoon :
                         }
                     }
 
-                    date_upload = dateFormat.tryParseDate(element.selectFirst(".comic-list__title-date")?.text())
+                    dateUpload = dateFormat.tryParseDate(element.selectFirst(".comic-list__title-date")?.text())
                     setUrlWithoutDomain(
                         element.absUrl("href").takeIf { !isLocked }
                             ?: (document.location() + "/$index#locked"),
@@ -146,11 +147,11 @@ abstract class Honeytoon :
         title = document.selectFirst("h1")!!.text()
         author = document.select(".comic-book__story-art a").joinToString { it.text() }
         description = document.selectFirst(".comic-book__desc")?.text()
-        genre = document.select(".comic-book-content a[href*=genre], .comic-tag").joinToString { it.text() }
+        genres = document.select(".comic-book-content a[href*=genre], .comic-tag").map { it.text() }
         status = when {
-            document.selectFirst(".comic-book-content .label__item--complete") != null -> SManga.COMPLETED
-            document.selectFirst(".comic-book-content .label__item--dayofpublication") != null -> SManga.ONGOING
-            else -> SManga.UNKNOWN
+            document.selectFirst(".comic-book-content .label__item--complete") != null -> SManga.Status.COMPLETED
+            document.selectFirst(".comic-book-content .label__item--dayofpublication") != null -> SManga.Status.ONGOING
+            else -> SManga.Status.UNKNOWN
         }
     }
 
@@ -163,7 +164,7 @@ abstract class Honeytoon :
                 removeAt(lastIndex)
             }
             .last()
-        val document = client.get("$baseUrl${chapter.url}#slug=$slug").asJsoup()
+        val document = client.get("$baseUrl${chapter.url}#slug=$slug", Fetch.DOCUMENT).asJsoup()
         return document.select(".single__item img, .comic-canvas-scramble").mapIndexed { index, element ->
             when (element.tagName()) {
                 "img" -> Page(index, imageUrl = element.imgSrc())
@@ -198,7 +199,7 @@ abstract class Honeytoon :
         val mangas = document.select("$cssSelector .preview-card__link").map { element ->
             SManga.create().apply {
                 title = element.selectFirst(".preview-card__title")!!.text()
-                thumbnail_url = element.selectFirst(".preview-card__image")?.absUrl("src")
+                thumbnailUrl = element.selectFirst(".preview-card__image")?.absUrl("src")
                 setUrlWithoutDomain(element.absUrl("href"))
             }
         }

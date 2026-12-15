@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "Toomics"
-    versionCode = 0
+    versionCode = 1
     contentWarning = ContentWarning.NSFW
-    libVersion = "1.6"
 
     listOf("en", "zh-Hans", "zh-Hant", "es-419", "es", "it", "de", "fr", "pt-BR").forEach { langCode ->
         source {

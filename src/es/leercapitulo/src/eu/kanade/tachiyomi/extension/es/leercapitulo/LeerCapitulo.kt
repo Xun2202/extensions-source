@@ -2,15 +2,16 @@ package eu.kanade.tachiyomi.extension.es.leercapitulo
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.tryParseDate
@@ -27,24 +28,24 @@ import kotlin.time.Duration.Companion.seconds
 abstract class LeerCapitulo : KeiSource() {
     override fun OkHttpClient.Builder.configureClient() = rateLimit(1, 3.seconds) { it.host == baseUrl.toHttpUrl().host }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val mangas = client.get(baseUrl).asJsoup().select(".lc-slide").map { element ->
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val mangas = client.get(baseUrl, Fetch.DOCUMENT).asJsoup().select(".lc-slide").map { element ->
             SManga.create().apply {
                 setUrlWithoutDomain(element.selectFirst("a.lc-slide-name")!!.absUrl("href"))
                 title = element.selectFirst("a.lc-slide-name")!!.text()
-                thumbnail_url = element.selectFirst("img")?.absUrl("src")
+                thumbnailUrl = element.selectFirst("img")?.absUrl("src")
             }
         }
 
         return MangasPage(mangas, hasNextPage = false)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val mangas = client.get(baseUrl).asJsoup().select("article.lc-release").map { element ->
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        val mangas = client.get(baseUrl, Fetch.DOCUMENT).asJsoup().select("article.lc-release").map { element ->
             SManga.create().apply {
                 setUrlWithoutDomain(element.selectFirst("a.lc-release-title")!!.absUrl("href"))
                 title = element.selectFirst("a.lc-release-title")!!.text()
-                thumbnail_url = element.selectFirst("img")?.absUrl("src")
+                thumbnailUrl = element.selectFirst("img")?.absUrl("src")
             }
         }
 
@@ -62,12 +63,12 @@ abstract class LeerCapitulo : KeiSource() {
             if (page > 1) addQueryParameter("page", page.toString())
         }.build()
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("article.lc-card").map { element ->
             SManga.create().apply {
                 setUrlWithoutDomain(element.selectFirst("a.lc-card-name")!!.absUrl("href"))
                 title = element.selectFirst("a.lc-card-name")!!.text()
-                thumbnail_url = element.selectFirst("img")?.absUrl("src")
+                thumbnailUrl = element.selectFirst("img")?.absUrl("src")
             }
         }
 
@@ -90,25 +91,25 @@ abstract class LeerCapitulo : KeiSource() {
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host != baseUrl.toHttpUrl().host || url.pathSegments.firstOrNull() != "manga" || url.pathSize < 3) return null
 
-        val response = client.get(baseUrl + url.encodedPath)
+        val response = client.get(baseUrl + url.encodedPath, Fetch.DOCUMENT)
         // Follows the site's redirect to the canonical slug.
         val path = response.request.url.encodedPath
         return response.asJsoup().mangaDetails().apply { this.url = path }
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(baseUrl + manga.url).asJsoup()
+        val document = client.get(baseUrl + manga.url, Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(document.mangaDetails(), document.chapterList())
     }
 
     private fun Document.mangaDetails() = SManga.create().apply {
         title = selectFirst("h1")!!.text()
-        thumbnail_url = selectFirst(".lc-cover-lg img")?.absUrl("src")
+        thumbnailUrl = selectFirst(".lc-cover-lg img")?.absUrl("src")
 
         val altNames = selectFirst("h1 + p.lc-muted")?.text()
             ?.split(" · ")?.filter { it.isNotBlank() && it != title }?.joinToString(" · ")
@@ -121,8 +122,8 @@ abstract class LeerCapitulo : KeiSource() {
             }
         }
 
-        genre = select("a.badge[href^='/manga/?genre='], a.badge[href^='/manga/?theme=']")
-            .joinToString { it.text() }
+        genres = select("a.badge[href^='/manga/?genre='], a.badge[href^='/manga/?theme=']")
+            .map { it.text() }
         author = fact("Autor")
         artist = fact("Dibujo")
         status = fact("Estado").toStatus()
@@ -136,20 +137,20 @@ abstract class LeerCapitulo : KeiSource() {
         SChapter.create().apply {
             setUrlWithoutDomain(element.absUrl("href"))
             name = element.selectFirst(".n")!!.text()
-            date_upload = dateFormat.tryParseDate(element.selectFirst(".d")?.text(), ZoneOffset.UTC)
+            dateUpload = dateFormat.tryParseDate(element.selectFirst(".d")?.text(), ZoneOffset.UTC)
         }
     }
 
-    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(baseUrl + chapter.url).asJsoup()
+    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(baseUrl + chapter.url, Fetch.DOCUMENT).asJsoup()
         .select("#lcPages img[data-src]")
         .mapIndexed { i, img -> Page(i, imageUrl = img.absUrl("data-src")) }
 
     private fun String?.toStatus() = when (this) {
-        "Ongoing" -> SManga.ONGOING
-        "Paused" -> SManga.ON_HIATUS
-        "Completed" -> SManga.COMPLETED
-        "Cancelled" -> SManga.CANCELLED
-        else -> SManga.UNKNOWN
+        "Ongoing" -> SManga.Status.ONGOING
+        "Paused" -> SManga.Status.ON_HIATUS
+        "Completed" -> SManga.Status.COMPLETED
+        "Cancelled" -> SManga.Status.CANCELLED
+        else -> SManga.Status.UNKNOWN
     }
 
     companion object {

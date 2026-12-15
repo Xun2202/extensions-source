@@ -2,15 +2,16 @@ package eu.kanade.tachiyomi.extension.en.manhwaz
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -27,18 +28,18 @@ abstract class Manhwaz : KeiSource() {
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = this.rateLimit(2)
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         // The homepage "popular" grid is static across ?page=N, so only the first page is useful.
         if (page > 1) {
             return MangasPage(emptyList(), false)
         }
-        val document = client.get(baseUrl).asJsoup()
+        val document = client.get(baseUrl, Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("article.popular-card").map(::cardToManga)
         return MangasPage(mangas, false)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val document = client.get("$baseUrl/?page=$page").asJsoup()
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        val document = client.get("$baseUrl/?page=$page", Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("article.latest-card").map(::cardToManga)
         return MangasPage(mangas, document.hasNextPage())
     }
@@ -59,7 +60,7 @@ abstract class Manhwaz : KeiSource() {
             addQueryParameter("page", page.toString())
         }.build()
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         val selector = if (query.isBlank() && genreId.isEmpty()) {
             "article.latest-card"
         } else {
@@ -74,20 +75,20 @@ abstract class Manhwaz : KeiSource() {
             title = it.text().trim()
             setUrlWithoutDomain(it.attr("href"))
         }
-        thumbnail_url = element.selectFirst("img")?.let {
+        thumbnailUrl = element.selectFirst("img")?.let {
             it.attr("abs:src").ifEmpty { it.attr("abs:data-src") }
         }
     }
 
     private fun Document.hasNextPage(): Boolean = selectFirst("nav.pagination a[aria-label=\"Next page\"]") != null
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val firstDocument = client.get(getMangaUrl(manga)).asJsoup()
+        val firstDocument = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val details = parseMangaDetails(firstDocument)
 
         val chapterList = mutableListOf<SChapter>()
@@ -98,7 +99,7 @@ abstract class Manhwaz : KeiSource() {
                 chapterList += document.select("a.release-row").map(::releaseRowToChapter)
                 val nextUrl = document.selectFirst("nav.pagination a[aria-label=\"Next page\"]")?.attr("abs:href")
                     ?: break
-                document = client.get(nextUrl).asJsoup()
+                document = client.get(nextUrl, Fetch.DOCUMENT).asJsoup()
             }
         }
 
@@ -115,15 +116,14 @@ abstract class Manhwaz : KeiSource() {
             .let { it.ownText().trim().ifEmpty { it.text().trim() } }
         author = facts["author(s)"]?.text()?.trim()
         description = document.selectFirst("p.series-summary")?.text()?.trim()
-        genre = facts["genre(s)"]?.select("a")?.joinToString(", ") { it.text().trim() }
-            .takeUnless { it.isNullOrEmpty() }
+        genres = facts["genre(s)"]?.select("a")?.map { it.text() }.orEmpty()
         val statusText = facts["status"]?.text().orEmpty()
         status = when {
-            statusText.contains("ongoing", ignoreCase = true) -> SManga.ONGOING
-            statusText.contains("completed", ignoreCase = true) -> SManga.COMPLETED
-            else -> SManga.UNKNOWN
+            statusText.contains("ongoing", ignoreCase = true) -> SManga.Status.ONGOING
+            statusText.contains("completed", ignoreCase = true) -> SManga.Status.COMPLETED
+            else -> SManga.Status.UNKNOWN
         }
-        thumbnail_url = document.selectFirst("div.series-cover-frame img")?.attr("abs:src")
+        thumbnailUrl = document.selectFirst("div.series-cover-frame img")?.attr("abs:src")
     }
 
     private fun releaseRowToChapter(element: Element): SChapter = SChapter.create().apply {
@@ -132,7 +132,7 @@ abstract class Manhwaz : KeiSource() {
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         return document.select("div.reader-pages figure.reader-page-image img").mapIndexed { index, img ->
             val url = img.attr("abs:src").ifEmpty { img.attr("abs:data-src") }
             Page(index, imageUrl = url)
@@ -142,7 +142,7 @@ abstract class Manhwaz : KeiSource() {
     override val supportsFilterFetching get() = true
 
     override suspend fun fetchFilterData(): JsonElement {
-        val genres = client.get("$baseUrl/genre").asJsoup()
+        val genres = client.get("$baseUrl/genre", Fetch.DOCUMENT).asJsoup()
             .select(".genre-directory a")
             .map { GenreOption(it.text().trim(), it.attr("href").removePrefix("/")) }
         return genres.toJsonElement()

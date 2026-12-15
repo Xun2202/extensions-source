@@ -2,41 +2,41 @@ package eu.kanade.tachiyomi.extension.en.hyakuro
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.parseAs
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
 @Source
 abstract class Hyakuro : KeiSource() {
-
     private val apiUrl get() = "$baseUrl/backend/api"
 
     // Popular/A-Z
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$apiUrl/mangas".toHttpUrl().newBuilder()
             .addQueryParameter("populate", "Cover,Chapters")
             .addQueryParameter("sort", "Title:asc")
             .addQueryParameter("pagination[page]", page.toString())
             .build()
-        return parseMangaList(client.get(url).parseAs<PaginatedResponse>())
+        return parseMangaList(client.get(url, Fetch.XHR).parseAs<PaginatedResponse>())
     }
 
     // Latest
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = "$apiUrl/mangas".toHttpUrl().newBuilder()
             .addQueryParameter("populate", "Cover,Chapters")
             .addQueryParameter("sort", "updatedAt:desc")
             .addQueryParameter("pagination[page]", page.toString())
             .build()
-        return parseMangaList(client.get(url).parseAs<PaginatedResponse>())
+        return parseMangaList(client.get(url, Fetch.XHR).parseAs<PaginatedResponse>())
     }
 
     // Search
@@ -73,7 +73,7 @@ abstract class Hyakuro : KeiSource() {
                 }
             }
         }.build()
-        return parseMangaList(client.get(url).parseAs<PaginatedResponse>())
+        return parseMangaList(client.get(url, Fetch.XHR).parseAs<PaginatedResponse>())
     }
 
     private fun parseMangaList(result: PaginatedResponse): MangasPage {
@@ -83,7 +83,7 @@ abstract class Hyakuro : KeiSource() {
     }
 
     // Details and chapters come from the same response
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -94,7 +94,7 @@ abstract class Hyakuro : KeiSource() {
             .addQueryParameter("filters[slug][\$eq]", slug)
             .addQueryParameter("populate", "Cover,Chapters")
             .build()
-        val attributes = client.get(url).parseAs<PaginatedResponse>().data.first().attributes
+        val attributes = client.get(url, Fetch.XHR).parseAs<PaginatedResponse>().data.first().attributes
         return SMangaUpdate(
             attributes.toSManga(baseUrl),
             attributes.chapters!!.sortedByDescending { it.chapter }
@@ -118,7 +118,7 @@ abstract class Hyakuro : KeiSource() {
             .addQueryParameter("filters[slug][\$eq]", slug)
             .addQueryParameter("populate[Chapters][populate]", "*")
             .build()
-        val attributes = client.get(url).parseAs<PaginatedResponse>().data.first().attributes
+        val attributes = client.get(url, Fetch.XHR).parseAs<PaginatedResponse>().data.first().attributes
         val chapterData = attributes.chapters!!.find { it.id == chapterId }!!
 
         return chapterData.pages!!.data

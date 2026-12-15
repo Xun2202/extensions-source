@@ -2,14 +2,15 @@ package eu.kanade.tachiyomi.extension.es.mantrazscan
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.extractNextJs
 import keiyoushi.utils.firstInstanceOrNull
@@ -29,12 +30,12 @@ abstract class MantrazScan : KeiSource() {
         )
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getMangaList(page)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getMangaList(page)
 
     // The site's only listing is sorted by latest update, so Popular already shows the latest chapters; hide the duplicate Latest tab
     override val supportsLatest = false
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     override suspend fun getSearchMangaList(
         page: Int,
@@ -51,7 +52,7 @@ abstract class MantrazScan : KeiSource() {
             urlBuilder.addQueryParameter("genero", genre)
         }
 
-        return parseMangaPage(client.get(urlBuilder.build()).asJsoup(), page)
+        return parseMangaPage(client.get(urlBuilder.build(), Fetch.DOCUMENT).asJsoup(), page)
     }
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
@@ -59,19 +60,19 @@ abstract class MantrazScan : KeiSource() {
             return null
         }
 
-        val document = client.get(url).asJsoup()
+        val document = client.get(url, Fetch.DOCUMENT).asJsoup()
         return parseMangaDetails(document).apply {
             setUrlWithoutDomain(url.toString())
         }
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(baseUrl + manga.url).asJsoup()
+        val document = client.get(baseUrl + manga.url, Fetch.DOCUMENT).asJsoup()
 
         return SMangaUpdate(
             manga = parseMangaDetails(document),
@@ -80,7 +81,7 @@ abstract class MantrazScan : KeiSource() {
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(baseUrl + chapter.url).asJsoup()
+        val document = client.get(baseUrl + chapter.url, Fetch.DOCUMENT).asJsoup()
 
         return IMAGE_REGEX.findAll(document.html())
             .map { it.value }
@@ -96,7 +97,7 @@ abstract class MantrazScan : KeiSource() {
 
     private fun exploreUrl(page: Int) = if (page == 1) "$baseUrl/explorar/" else "$baseUrl/explorar/page/$page/"
 
-    private suspend fun getMangaList(page: Int): MangasPage = parseMangaPage(client.get(exploreUrl(page)).asJsoup(), page)
+    private suspend fun getMangaList(page: Int): MangasPage = parseMangaPage(client.get(exploreUrl(page), Fetch.DOCUMENT).asJsoup(), page)
 
     private fun parseMangaPage(document: Document, page: Int): MangasPage {
         val mangas = document.select("div.s-card")
@@ -114,7 +115,7 @@ abstract class MantrazScan : KeiSource() {
                 SManga.create().apply {
                     setUrlWithoutDomain(url)
                     this.title = title
-                    thumbnail_url = element.selectFirst("img")?.absUrl("src")
+                    thumbnailUrl = element.selectFirst("img")?.absUrl("src")
                 }
             }
             .distinctBy { it.url }
@@ -130,12 +131,11 @@ abstract class MantrazScan : KeiSource() {
     private fun parseMangaDetails(document: Document): SManga = SManga.create().apply {
         title = document.selectFirst("h1")!!.text()
 
-        thumbnail_url = document.selectFirst(".series-cover img")?.absUrl("src")
+        thumbnailUrl = document.selectFirst(".series-cover img")?.absUrl("src")
 
-        genre = document.select("a.genre-tag")
+        genres = document.select("a.genre-tag")
             .map { it.text() }
             .filter { it.isNotBlank() }
-            .joinToString()
 
         description = document.selectFirst(".series-desc")
             ?.text()
@@ -158,12 +158,12 @@ abstract class MantrazScan : KeiSource() {
                 SChapter.create().apply {
                     setUrlWithoutDomain(url)
                     name = "Capítulo $number"
-                    chapter_number = number.toFloatOrNull() ?: -1f
-                    date_upload = dates[number]?.times(1000) ?: 0L
+                    chapterNumber = number.toFloatOrNull() ?: -1f
+                    dateUpload = dates[number]?.times(1000) ?: 0L
                 }
             }
             .distinctBy { it.url }
-            .sortedByDescending { it.chapter_number }
+            .sortedByDescending { it.chapterNumber }
     }
 
     companion object {

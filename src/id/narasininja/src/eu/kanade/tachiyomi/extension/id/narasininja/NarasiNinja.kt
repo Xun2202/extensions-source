@@ -3,15 +3,16 @@ package eu.kanade.tachiyomi.extension.id.narasininja
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParseDate
@@ -34,7 +35,7 @@ abstract class NarasiNinja : KeiSource() {
     private suspend fun getCsrfToken(): String {
         csrfToken?.let { return it }
 
-        val token = client.get("$baseUrl/komik").asJsoup()
+        val token = client.get("$baseUrl/komik", Fetch.DOCUMENT).asJsoup()
             .selectFirst("meta[name=csrf-token]")
             ?.attr("content")
             ?: throw Exception("CSRF token tidak ditemukan")
@@ -51,11 +52,11 @@ abstract class NarasiNinja : KeiSource() {
 
     private suspend fun postFilter(page: Int, body: FormBody): FilterResponse {
         val url = "$baseUrl/komik/filter?page=$page"
-        var response = client.post(url, filterHeaders(), body, ensureSuccess = false)
+        var response = client.post(url, filterHeaders(), Fetch.XHR, body, ensureSuccess = false)
         if (response.code == 419) {
             response.close()
             csrfToken = null
-            response = client.post(url, filterHeaders(), body, ensureSuccess = false)
+            response = client.post(url, filterHeaders(), Fetch.XHR, body, ensureSuccess = false)
         }
         if (!response.isSuccessful) {
             val code = response.code
@@ -68,10 +69,10 @@ abstract class NarasiNinja : KeiSource() {
     override val supportsLatest = false
 
     // ======================== Popular ========================
-    override suspend fun getPopularManga(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(OrderFilter()))
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(OrderFilter()))
 
     // ======================== Latest =========================
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     // ======================== Search =========================
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -111,13 +112,13 @@ abstract class NarasiNinja : KeiSource() {
     }
 
     // ======================== Details & Chapters =============
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         val details = mangaDetailsParse(document).apply { url = manga.url }
         val chapterList = chapterListParse(document)
 
@@ -127,10 +128,10 @@ abstract class NarasiNinja : KeiSource() {
     private fun mangaDetailsParse(document: Document): SManga = SManga.create().apply {
         title = document.selectFirst("h1.entry-title")?.text()
             ?: throw Exception("Judul komik tidak ditemukan")
-        thumbnail_url = document.selectFirst(".thumb img")?.attr("abs:src")
+        thumbnailUrl = document.selectFirst(".thumb img")?.attr("abs:src")
         description = document.selectFirst(".entry-content.entry-content-single p")?.text()
         status = document.selectFirst(".infotable tr:contains(Status) td:last-child")?.text().toStatus()
-        genre = document.select(".seriestugenre a").joinToString { it.text() }
+        genres = document.select(".seriestugenre a").map { it.text() }
         author = document.selectFirst(".infotable tr:contains(Author) td:last-child")
             ?.text().takeUnless { it.isNullOrBlank() || it == "-" }
         artist = document.selectFirst(".infotable tr:contains(Artist) td:last-child")
@@ -161,21 +162,21 @@ abstract class NarasiNinja : KeiSource() {
             SChapter.create().apply {
                 setUrlWithoutDomain(link.attr("abs:href"))
                 name = nameText
-                date_upload = li.selectFirst(".chapterdate")?.text()
+                dateUpload = li.selectFirst(".chapterdate")?.text()
                     ?.let { dateFormat.tryParseDate(it, zoneJakarta) } ?: 0L
-                chapter_number = parseChapterNumber(
+                chapterNumber = parseChapterNumber(
                     li.attr("data-num").ifEmpty {
                         name.substringAfterLast(" ")
                     },
                 )
             }
         }.distinctBy { it.url }
-            .sortedByDescending { it.chapter_number }
+            .sortedByDescending { it.chapterNumber }
     }
 
     // ======================== Pages ==========================
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         return document.select("#readerarea img.ts-main-image, #readerarea img").mapNotNull { img ->
             img.attr("abs:src").ifEmpty { img.attr("abs:data-src") }.ifEmpty { null }
         }.distinct().mapIndexed { index, imageUrl ->
@@ -196,7 +197,7 @@ abstract class NarasiNinja : KeiSource() {
 
         val manga = SManga.create().apply { this.url = "/komik/$slug" }
         return runCatching {
-            fetchMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+            getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
         }.getOrNull()
     }
 

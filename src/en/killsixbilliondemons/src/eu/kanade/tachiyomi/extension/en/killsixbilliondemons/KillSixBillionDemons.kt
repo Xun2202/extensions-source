@@ -5,15 +5,16 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.getPreferencesLazy
 import kotlinx.coroutines.async
@@ -59,14 +60,14 @@ abstract class KillSixBillionDemons :
     }.getOrNull() ?: url
 
     // ========================= Popular =========================
-    override suspend fun getPopularManga(page: Int): MangasPage = MangasPage(fetchBooksAsMangas(), false)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = MangasPage(fetchBooksAsMangas(), false)
 
     /**
      * This fetches the different books of Kill Six Billion Demons as different manga.
      * @return a list of all books in form of multiple manga
      */
     private suspend fun fetchBooksAsMangas(): List<SManga> {
-        val doc = client.get(baseUrl).asJsoup()
+        val doc = client.get(baseUrl, Fetch.DOCUMENT).asJsoup()
         val bookElements = doc.select("#chapter option").filter { it.isBookOption }
         return bookElements.map { bookElement ->
             val bookOverviewUrl = bookElement.attr("value")
@@ -78,7 +79,7 @@ abstract class KillSixBillionDemons :
                 artist = AUTHOR_KSBD
                 author = AUTHOR_KSBD
                 description = descriptionKSBD
-                thumbnail_url = fetchThumbnailUrl(bookOverviewUrl)
+                thumbnailUrl = fetchThumbnailUrl(bookOverviewUrl)
                 status = getStatusForBook(bookTitle, doc)
             }
         }
@@ -92,7 +93,7 @@ abstract class KillSixBillionDemons :
      * @return url to the cover of the book
      */
     private suspend fun fetchThumbnailUrl(bookOverviewUrl: String): String {
-        val overviewDoc = client.get(bookOverviewUrl + PAGES_ORDER).asJsoup()
+        val overviewDoc = client.get(bookOverviewUrl + PAGES_ORDER, Fetch.DOCUMENT).asJsoup()
         return overviewDoc.selectFirst(".comic-thumbnail-in-archive a img")!!.attr("src")
     }
 
@@ -104,39 +105,33 @@ abstract class KillSixBillionDemons :
      * @param newestPage the home page, which shows the newest page
      * @return the status of the book (as Enum value of SManga because chapters are mangas)
      */
-    private fun getStatusForBook(bookTitle: String, newestPage: Document): Int {
+    private fun getStatusForBook(bookTitle: String, newestPage: Document): SManga.Status {
         val bookTitleWithoutBook = bookTitle.substringAfter(": ")
         val postTitle = newestPage.selectFirst(".post-title")?.text() ?: ""
         // title is "<book name> <page(s)>"
         return if (postTitle.contains(bookTitleWithoutBook, ignoreCase = true)) {
-            SManga.UNKNOWN
+            SManga.Status.UNKNOWN
         } else {
-            SManga.COMPLETED
+            SManga.Status.COMPLETED
         }
     }
 
     // ========================= Latest =========================
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     // ========================= Details & Chapters =========================
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val details = async {
-            if (fetchDetails) fetchBooksAsMangas().find { manga.title == it.title } ?: manga else manga
-        }
-        val chapterList = async {
-            if (fetchChapters) fetchChapterList(manga) else chapters
-        }
-
-        SMangaUpdate(details.await(), chapterList.await())
-    }
+    ): SMangaUpdate = SMangaUpdate(
+        manga = { if (fetchDetails) fetchBooksAsMangas().find { manga.title == it.title } ?: manga else manga },
+        chapters = { if (fetchChapters) fetchChapterList(manga) else chapters },
+    )
 
     private suspend fun fetchChapterList(manga: SManga): List<SChapter> {
-        val doc = client.get(baseUrl + manga.url).asJsoup()
+        val doc = client.get(baseUrl + manga.url, Fetch.DOCUMENT).asJsoup()
         val options = doc.select("#chapter option")
 
         val allOptions = options.filter { it.isValidOption }
@@ -174,8 +169,8 @@ abstract class KillSixBillionDemons :
                             SChapter.create().apply {
                                 setUrlWithoutDomain(value)
                                 name = chapterTitle
-                                chapter_number = chapterIndex++
-                                date_upload = 0L
+                                chapterNumber = chapterIndex++
+                                dateUpload = 0L
                             },
                         )
                     }
@@ -203,7 +198,7 @@ abstract class KillSixBillionDemons :
         var currentUrl = baseUrl + chapterUrl + PAGES_ORDER
 
         while (true) {
-            val currentPage = client.get(currentUrl).asJsoup()
+            val currentPage = client.get(currentUrl, Fetch.DOCUMENT).asJsoup()
 
             val links = currentPage.select(".comic-thumbnail-in-archive a")
             for (link in links) {
@@ -216,8 +211,8 @@ abstract class KillSixBillionDemons :
                         SChapter.create().apply {
                             setUrlWithoutDomain(href)
                             name = pageTitle
-                            chapter_number = startChapterNumber + (pageNum / 1000f)
-                            date_upload = 0L
+                            chapterNumber = startChapterNumber + (pageNum / 1000f)
+                            dateUpload = 0L
                         },
                     )
                 }
@@ -231,7 +226,7 @@ abstract class KillSixBillionDemons :
     // ========================= Pages =========================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        var document = client.get(baseUrl + chapter.url + PAGES_ORDER).asJsoup()
+        var document = client.get(baseUrl + chapter.url + PAGES_ORDER, Fetch.DOCUMENT).asJsoup()
 
         val imageUrls = if (document.selectFirst(".comic-thumbnail-in-archive") == null) {
             document.comicImageUrls()
@@ -241,18 +236,19 @@ abstract class KillSixBillionDemons :
                 while (true) {
                     document.select(".comic-thumbnail-in-archive a").mapTo(this) { it.absUrl("href") }
                     val nextUrl = document.selectFirst(".paginav-next a")?.absUrl("href") ?: break
-                    document = client.get(nextUrl).asJsoup()
+                    document = client.get(nextUrl, Fetch.DOCUMENT).asJsoup()
                 }
             }
             coroutineScope {
-                postUrls.map { async { client.get(it).asJsoup().comicImageUrls() } }.awaitAll().flatten()
+                postUrls.map { async { client.get(it, Fetch.DOCUMENT).asJsoup().comicImageUrls() } }.awaitAll().flatten()
             }
         }
 
         return imageUrls.mapIndexed { index, imageUrl -> Page(index, imageUrl = imageUrl) }
     }
 
-    private fun Document.comicImageUrls(): List<String> = select("#comic img").map { it.absUrl("src").replace(wordpressThumbnailRegex, "") }
+    // some posts have <img> without src, and file names with a control char that absUrl() strips
+    private fun Document.comicImageUrls(): List<String> = select("#comic img[src]").map { it.attr("src").replace(wordpressThumbnailRegex, "") }
 
     // ========================= Search =========================
     override suspend fun getSearchMangaList(

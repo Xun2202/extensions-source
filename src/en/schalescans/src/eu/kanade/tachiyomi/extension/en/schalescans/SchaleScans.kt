@@ -4,14 +4,15 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.boolean
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
@@ -43,8 +44,6 @@ abstract class SchaleScans :
 
     private val showNsfw get() = preferences.getBoolean(PREF_SHOW_NSFW, true)
 
-    override fun Headers.Builder.configureHeaders(): Headers.Builder = removeAll("Origin")
-
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor { chain ->
         val request = chain.request()
         val host = request.url.host
@@ -55,9 +54,9 @@ abstract class SchaleScans :
         }
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SiteFilter(showNsfw), RatingFilter(showNsfw)))
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SiteFilter(showNsfw), RatingFilter(showNsfw)))
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = throw UnsupportedOperationException()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = throw UnsupportedOperationException()
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val genre = filters.firstInstanceOrNull<GenreFilter>()?.selected
@@ -82,7 +81,7 @@ abstract class SchaleScans :
             sort?.let { addQueryParameter("order", it) }
         }.build()
 
-        val series = client.get(url, apiHeaders).parseAs<List<SeriesDto>>()
+        val series = client.get(url, apiHeaders, Fetch.XHR).parseAs<List<SeriesDto>>()
             .filter { it.hasChapters }
             .let { list -> if (sort == null) list.sortedByDescending { it.latestAt } else list }
 
@@ -100,10 +99,10 @@ abstract class SchaleScans :
             .addQueryParameter("chapters.limit", "1")
             .build()
 
-        return client.get(apiUrl, apiHeaders).parseAs<List<SeriesDto>>().firstOrNull()?.toSManga()
+        return client.get(apiUrl, apiHeaders, Fetch.XHR).parseAs<List<SeriesDto>>().firstOrNull()?.toSManga()
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -120,11 +119,11 @@ abstract class SchaleScans :
             .addQueryParameter("chapters.order", "chapter_number.desc")
             .build()
 
-        val series = client.get(url, apiHeaders).parseAs<List<SeriesDetailsDto>>().first()
+        val series = client.get(url, apiHeaders, Fetch.XHR).parseAs<List<SeriesDetailsDto>>().first()
         return SMangaUpdate(series.toSManga(), series.toSChapterList())
     }
 
-    override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> {
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> {
         val url = "$API_URL/series".toHttpUrl().newBuilder()
             .addQueryParameter("select", "id,title,slug,cover_url,is_r18,content_rating,created_at,series_genres(genres(name)),chapters(published_at,created_at)")
             .addQueryParameter("is_r18", "eq.${manga.memo[MEMO_R18]!!.boolean}")
@@ -133,7 +132,7 @@ abstract class SchaleScans :
             .addQueryParameter("chapters.limit", "1")
             .build()
 
-        val series = client.get(url, apiHeaders).parseAs<List<SeriesDto>>()
+        val series = client.get(url, apiHeaders, Fetch.XHR).parseAs<List<SeriesDto>>()
         val genres = series.first { it.id == manga.url }.genres
         val showNsfw = showNsfw
 
@@ -152,7 +151,7 @@ abstract class SchaleScans :
             .addQueryParameter("chapter_pages.order", "page_number.asc")
             .build()
 
-        val data = client.get(url, apiHeaders).parseAs<List<ChapterPagesDto>>().first()
+        val data = client.get(url, apiHeaders, Fetch.XHR).parseAs<List<ChapterPagesDto>>().first()
         val imageHost = if (data.series.isR18) "https://img-r18.$domain" else "https://img.$domain"
 
         return data.pages.mapIndexed { i, page ->
@@ -176,7 +175,7 @@ abstract class SchaleScans :
             .addQueryParameter("order", "name.asc")
             .build()
 
-        return client.get(url, apiHeaders).parseAs<List<GenreDto>>()
+        return client.get(url, apiHeaders, Fetch.XHR).parseAs<List<GenreDto>>()
             .map { it.name }
             .toJsonElement()
     }

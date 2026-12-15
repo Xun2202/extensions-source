@@ -1,0 +1,21 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
+plugins {
+    alias(kei.plugins.extension)
+}
+
+keiyoushi {
+    name = "MangaCherri"
+    versionCode = 1
+    contentWarning = ContentWarning.SAFE
+
+    source {
+        baseUrl = "https://mangacherri.com"
+        lang = "en"
+    }
+
+    deeplink {
+        path("/title/..*")
+        path("/read/..*")
+    }
+}

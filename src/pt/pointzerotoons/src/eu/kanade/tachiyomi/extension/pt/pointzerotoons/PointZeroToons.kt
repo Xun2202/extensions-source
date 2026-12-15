@@ -2,15 +2,16 @@ package eu.kanade.tachiyomi.extension.pt.pointzerotoons
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.textOrNull
@@ -24,9 +25,9 @@ abstract class PointZeroToons : KeiSource() {
 
     override fun OkHttpClient.Builder.configureClient() = rateLimit(3)
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getSearchMangaList(page, "", getFilterList())
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getSearchMangaList(page, "", getFilterList())
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = parseMangaList(client.get(mangaListUrl(page, "updated")).asJsoup())
+    override suspend fun getLatestMangaList(page: Int): MangasPage = parseMangaList(client.get(mangaListUrl(page, "updated"), Fetch.DOCUMENT).asJsoup())
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val sort = sortFilterList[filters.firstInstance<SortFilter>().state].first
@@ -34,7 +35,7 @@ abstract class PointZeroToons : KeiSource() {
         val type = typeFilterList[filters.firstInstance<TypeFilter>().state].first
         val genre = genreFilterList[filters.firstInstance<GenreFilter>().state].first
 
-        return parseMangaList(client.get(mangaListUrl(page, sort, query, status, type, genre)).asJsoup())
+        return parseMangaList(client.get(mangaListUrl(page, sort, query, status, type, genre), Fetch.DOCUMENT).asJsoup())
     }
 
     private fun mangaListUrl(
@@ -60,26 +61,26 @@ abstract class PointZeroToons : KeiSource() {
                 SManga.create().apply {
                     setUrlWithoutDomain(card.selectFirst("a.inkra-catalog-card__media")!!.absUrl("href"))
                     title = card.selectFirst("h3 a")!!.text()
-                    thumbnail_url = card.selectFirst("img")?.absUrl("src")
+                    thumbnailUrl = card.selectFirst("img")?.absUrl("src")
                 }
             }
             .filterNot { it.title.contains(NOVEL_MARKER, ignoreCase = true) }
         return MangasPage(mangas, document.selectFirst("a.next.page-numbers") != null)
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         val chapterList = document.select("article.inkra-chapter-item").map { item ->
             SChapter.create().apply {
                 setUrlWithoutDomain(item.selectFirst("a.inkra-chapter-item__link")!!.absUrl("href"))
                 name = item.selectFirst(".inkra-chapter-item__label")!!.text()
-                chapter_number = item.attr("data-number").toFloatOrNull() ?: -1f
+                chapterNumber = item.attr("data-number").toFloatOrNull() ?: -1f
             }
         }
 
@@ -94,21 +95,21 @@ abstract class PointZeroToons : KeiSource() {
 
         return manga.apply {
             title = document.selectFirst("h1.inkra-page-title")!!.text()
-            thumbnail_url = document.selectFirst(".inkra-series-cover img")?.absUrl("src")
+            thumbnailUrl = document.selectFirst(".inkra-series-cover img")?.absUrl("src")
             description = document.selectFirst(".inkra-series-synopsis")?.textOrNull()
             author = detail("Autor")
-            genre = detail("Tipo")?.replaceFirstChar { it.uppercase() }
+            genres = listOfNotNull(detail("Tipo")?.replaceFirstChar { it.uppercase() })
             status = when (detail("Status")?.lowercase()) {
-                "ongoing", "on-going" -> SManga.ONGOING
-                "completed" -> SManga.COMPLETED
-                "hiatus" -> SManga.ON_HIATUS
-                "dropped", "canceled" -> SManga.CANCELLED
-                else -> SManga.UNKNOWN
+                "ongoing", "on-going" -> SManga.Status.ONGOING
+                "completed" -> SManga.Status.COMPLETED
+                "hiatus" -> SManga.Status.ON_HIATUS
+                "dropped", "canceled" -> SManga.Status.CANCELLED
+                else -> SManga.Status.UNKNOWN
             }
         }
     }
 
-    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter)).asJsoup()
+    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         .select("figure.inkra-reader-page img")
         .mapIndexed { index, img -> Page(index, imageUrl = img.absUrl("src")) }
 

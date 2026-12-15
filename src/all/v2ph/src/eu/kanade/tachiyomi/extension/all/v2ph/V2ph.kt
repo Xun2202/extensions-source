@@ -2,15 +2,16 @@ package eu.kanade.tachiyomi.extension.all.v2ph
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
-import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.source.model.UpdateStrategy
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.tryParseDate
@@ -30,14 +31,14 @@ import java.time.format.DateTimeFormatter
 abstract class V2ph : KeiSource() {
 
     override fun Headers.Builder.configureHeaders() = apply {
-        add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
         add("Accept-Language", "en-US,en;q=0.9")
     }
 
     // ============================== Popular ==============================
-    override suspend fun getPopularManga(page: Int) = popularMangaParse(
+    override suspend fun getPopularMangaList(page: Int) = popularMangaParse(
         client.get(
             "$baseUrl/category/best-quality?page=$page",
+            Fetch.DOCUMENT,
         ).asJsoup(),
     )
 
@@ -49,8 +50,8 @@ abstract class V2ph : KeiSource() {
 
     // ============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val document = client.get("$baseUrl/?page=$page").asJsoup()
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        val document = client.get("$baseUrl/?page=$page", Fetch.DOCUMENT).asJsoup()
         val mangas = document.select("#latest-albums-title ~ .albums-list .card").mapNotNull(::mangaFromElement)
         val hasNextPage = document.selectFirst("ul.pagination li.page-item a:contains(Next)") != null
         return MangasPage(mangas, hasNextPage)
@@ -60,12 +61,12 @@ abstract class V2ph : KeiSource() {
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.pathSegments.count(String::isNotBlank) < 2) return null
-        return fetchMangaUpdate(
+        return getMangaUpdate(
             SManga.create().apply { this.url = url.encodedPath },
             emptyList(),
             true,
             false,
-        ).manga
+        ).manga()
     }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -85,14 +86,14 @@ abstract class V2ph : KeiSource() {
             }
         }
 
-        return popularMangaParse(client.get(url).asJsoup())
+        return popularMangaParse(client.get(url, Fetch.DOCUMENT).asJsoup())
     }
 
     // ============================== MangaUpdate ==============================
 
     override val supportRelatedMangasBySearch = true
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -100,6 +101,7 @@ abstract class V2ph : KeiSource() {
     ): SMangaUpdate {
         val doc = client.get(
             getMangaUrl(manga),
+            Fetch.DOCUMENT,
         ).checkPaywall().asJsoup()
 
         return SMangaUpdate(parseDetails(doc), parseChapters(doc))
@@ -108,11 +110,11 @@ abstract class V2ph : KeiSource() {
     private fun parseDetails(document: Document) = SManga.create().apply {
         setUrlWithoutDomain(document.location())
         title = document.selectFirst("h1")!!.text()
-        thumbnail_url = document.selectFirst("[property=og:image]")?.attr("content")
+        thumbnailUrl = document.selectFirst("[property=og:image]")?.attr("content")
 
         author = document.selectFirst("dl dt:contains(Vendor) + dd a")?.text()
         artist = document.selectFirst("dl dt:contains(Model) + dd a")?.text()
-        genre = document.select("dl dt:contains(Tags) + dd a").joinToString { it.text() }
+        genres = document.select("dl dt:contains(Tags) + dd a").map { it.text() }
 
         val photosCount = document.selectFirst("dl dt:contains(Photos) + dd")?.text()
         val intro = document.selectFirst(".album-intro")?.text()
@@ -124,15 +126,15 @@ abstract class V2ph : KeiSource() {
             intro?.let(::append)
         }.trim()
 
-        status = SManga.COMPLETED
-        update_strategy = UpdateStrategy.ONLY_FETCH_ONCE
+        status = SManga.Status.COMPLETED
+        updateStrategy = UpdateStrategy.ONLY_FETCH_ONCE
     }
 
     private fun parseChapters(document: Document) = listOf(
         SChapter.create().apply {
             name = "Gallery"
             setUrlWithoutDomain(document.location())
-            date_upload = dateFormat.tryParseDate(
+            dateUpload = dateFormat.tryParseDate(
                 document.selectFirst("dl dt:contains(Date) + dd")?.text(),
             )
         },
@@ -142,6 +144,7 @@ abstract class V2ph : KeiSource() {
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val document = client.get(
             getChapterUrl(chapter),
+            Fetch.DOCUMENT,
         ).checkPaywall().asJsoup()
 
         val photosCount = document.selectFirst("dl dt:contains(Photos) + dd")?.text()?.toIntOrNull() ?: 0
@@ -161,7 +164,7 @@ abstract class V2ph : KeiSource() {
             (2..maxPage).map { i ->
                 async {
                     val sep = if (chapter.url.contains("?")) "&" else "?"
-                    client.get("$baseUrl${chapter.url}${sep}page=$i", ensureSuccess = false).use { r ->
+                    client.get("$baseUrl${chapter.url}${sep}page=$i", Fetch.DOCUMENT, ensureSuccess = false).use { r ->
                         if (!r.isSuccessful) {
                             emptyList()
                         } else {
@@ -197,7 +200,7 @@ abstract class V2ph : KeiSource() {
         return SManga.create().apply {
             setUrlWithoutDomain(link.absUrl("href"))
             title = titleEl.text()
-            thumbnail_url = element.selectFirst(".card-cover img")?.attr("abs:src")
+            thumbnailUrl = element.selectFirst(".card-cover img")?.attr("abs:src")
         }
     }
 

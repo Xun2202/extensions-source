@@ -2,15 +2,16 @@ package eu.kanade.tachiyomi.extension.ja.kisslove
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
 import keiyoushi.lib.i18n.Intl
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.sha256
 import keiyoushi.utils.toJsonElement
@@ -30,12 +31,12 @@ abstract class KissLove : KeiSource() {
         this::class.java.classLoader!!,
     )
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = baseUrl.toHttpUrl().newBuilder()
             .addPathSegments("api/manga/trending-daily")
             .build()
 
-        val response = client.get(url, sigAppend())
+        val response = client.get(url, sigAppend(), Fetch.XHR)
         val result = response.parseAs<List<Manga>>()
         val mangas = result.map { it.toSManga() }
 
@@ -44,14 +45,14 @@ abstract class KissLove : KeiSource() {
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/${manga.url}.html"
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = baseUrl.toHttpUrl().newBuilder()
             .addPathSegments("api/manga")
             .addQueryParameter("page", page.toString())
             .addQueryParameter("limit", "36")
             .build()
 
-        val response = client.get(url, sigAppend())
+        val response = client.get(url, sigAppend(), Fetch.XHR)
         val result = response.parseAs<PagedManga>()
         val mangas = result.items.map { it.toSManga() }
         val hasNextPage = result.currentPage < result.totalPages
@@ -65,6 +66,7 @@ abstract class KissLove : KeiSource() {
             addQueryParameter("search", query)
             addQueryParameter("sort", "Popular")
             addQueryParameter("order", "desc")
+            addQueryParameter("page", page.toString())
 
             filters.forEach { filter ->
                 when (filter) {
@@ -80,7 +82,7 @@ abstract class KissLove : KeiSource() {
             }
         }.build()
 
-        val response = client.get(url, sigAppend())
+        val response = client.get(url, sigAppend(), Fetch.XHR)
         val result = response.parseAs<ListPagedManga>()
         val mangas = result.items.map { it.toSManga() }
         val hasNextPage = result.currentPage < result.totalPages
@@ -88,7 +90,7 @@ abstract class KissLove : KeiSource() {
         return MangasPage(mangas, hasNextPage)
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -99,7 +101,7 @@ abstract class KissLove : KeiSource() {
             .addPathSegment(manga.url)
             .build()
 
-        val response = client.get(url, sigAppend())
+        val response = client.get(url, sigAppend(), Fetch.XHR)
         val result = response.parseAs<Manga>()
         val manga = result.toSManga()
         val chapters = result.chapters
@@ -122,7 +124,7 @@ abstract class KissLove : KeiSource() {
             .addPathSegment(id)
             .build()
 
-        val response = client.get(url, sigAppend())
+        val response = client.get(url, sigAppend(), Fetch.XHR)
         val result = response.parseAs<Chapter>()
 
         return result.content
@@ -172,7 +174,7 @@ abstract class KissLove : KeiSource() {
             .addPathSegments("api/genres")
             .build()
 
-        val response = client.get(url, sigAppend())
+        val response = client.get(url, sigAppend(), Fetch.XHR)
         val genres = response.parseAs<List<Genre>>()
 
         return genres.toJsonElement()

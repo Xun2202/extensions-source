@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "Xipi Manhua"
-    versionCode = 0
+    versionCode = 4
     contentWarning = ContentWarning.MIXED
-    libVersion = "1.6"
 
     source {
         name = "嬉皮漫畫"

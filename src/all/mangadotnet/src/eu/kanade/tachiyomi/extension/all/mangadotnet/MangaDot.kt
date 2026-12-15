@@ -7,19 +7,20 @@ import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.DEFAULT_CACHE_CONTROL
+import keiyoushi.network.Fetch
+import keiyoushi.network.fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstance
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferences
@@ -153,7 +154,7 @@ abstract class MangaDot :
             browseStatusPref()?.also { addQueryParameter("status", it) }
         }.build()
 
-        val data = client.get(url).use { it.decodeRscAs<Data<ViewAllData>>().data }
+        val data = client.get(url, Fetch.XHR).use { it.decodeRscAs<Data<ViewAllData>>().data }
 
         return MangasPage(
             data.data.mangaList.orEmpty().map { it.toSManga(baseUrl) },
@@ -161,9 +162,9 @@ abstract class MangaDot :
         )
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getViewAllPage("most-tracked", page)
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getViewAllPage("most-tracked", page)
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getViewAllPage("latest-updates", page)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getViewAllPage("latest-updates", page)
 
     // ============================== Search ===============================
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -188,7 +189,7 @@ abstract class MangaDot :
                     if (page > 1) addQueryParameter("page", page.toString())
                     addQueryParameter("_routes", "pages/BookmarksPage")
                 }.build()
-                client.get(url).use { response -> parseBookmarksResponse(response) }
+                client.get(url, Fetch.XHR).use { response -> parseBookmarksResponse(response) }
             } else {
                 getViewAllPage(browseMode, page)
             }
@@ -294,7 +295,7 @@ abstract class MangaDot :
             }
         }.build()
 
-        val data = client.get(url).use { it.parseAs<MangaList>() }
+        val data = client.get(url, Fetch.XHR).use { it.parseAs<MangaList>() }
 
         val hideAdultCovers = adultModePref() == "none"
         val mangaList = data.mangaList.orEmpty()
@@ -323,13 +324,13 @@ abstract class MangaDot :
                 )
                 val segment = if (chapterUrl.source == "user") "uploads" else "chapters"
                 val apiUrl = "$baseUrl/api/$segment/${chapterUrl.id}/images".toHttpUrl()
-                client.get(apiUrl).use { it.parseAs<Images>().manga.id.toString() }
+                client.get(apiUrl, Fetch.XHR).use { it.parseAs<Images>().manga.id.toString() }
             }
             else -> return null
         }
 
         val tmpManga = SManga.create().apply { this.url = mangaUrl }
-        return fetchMangaUpdate(tmpManga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+        return getMangaUpdate(tmpManga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
     }
 
     // ============================== Filters ==============================
@@ -344,11 +345,11 @@ abstract class MangaDot :
     override suspend fun fetchFilterData(): JsonElement = coroutineScope {
         val facetsDeferred = async {
             val facetsUrl = "$baseUrl/api/search?facets=1".toHttpUrl()
-            client.get(facetsUrl).use { it.parseAs<MangaList>() }
+            client.get(facetsUrl, Fetch.XHR).use { it.parseAs<MangaList>() }
         }
         val tagsDeferred = async {
             val tagsUrl = "$baseUrl/api/manga/tags".toHttpUrl()
-            client.get(tagsUrl).use { it.parseAs<TagsResponse>() }
+            client.get(tagsUrl, Fetch.XHR).use { it.parseAs<TagsResponse>() }
         }
 
         val facetsResponse = facetsDeferred.await()
@@ -454,7 +455,7 @@ abstract class MangaDot :
             addAdultParam()
         }.build()
         val cache = CacheControl.Builder().maxAge(6.hours).build()
-        client.get(forYouUrl, cacheControl = cache).use { response ->
+        client.get(forYouUrl, Fetch.XHR, cacheControl = cache).use { response ->
             response.parseAs<MangaItemsResponse>().items
         }
     }.getOrElse { emptyList() }
@@ -463,7 +464,7 @@ abstract class MangaDot :
         if (!isLoggedIn()) return emptyList()
         val url = "$baseUrl/api/discovery/following-reads?limit=30"
         val cache = CacheControl.Builder().maxAge(6.hours).build()
-        client.get(url, cacheControl = cache).use { response ->
+        client.get(url, Fetch.XHR, cacheControl = cache).use { response ->
             response.parseAs<MangaItemsResponse>().items
         }
     }.getOrElse { emptyList() }
@@ -471,32 +472,27 @@ abstract class MangaDot :
     // ============================== Details ==============================
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/manga/${manga.url}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = coroutineScope {
-        val detailsDeferred = async {
+    ): SMangaUpdate = SMangaUpdate(
+        manga = {
             if (fetchDetails) {
                 val url = "$baseUrl/manga/${manga.url}.data?_routes=pages/MangaDetailPage".toHttpUrl()
-                val data = client.get(url).use { it.decodeRscAs<Data<MangaData>>().data }
+                val data = client.get(url, Fetch.XHR).use { it.decodeRscAs<Data<MangaData>>().data }
                 data.mangaData.manga.toSManga(baseUrl, showTagsPref(), data.mangaData.volumeCount)
             } else {
                 manga
             }
-        }
+        },
+        chapters = { if (fetchChapters) fetchChapterListInternal(manga) else chapters },
+    )
 
-        val chaptersDeferred = async {
-            if (fetchChapters) fetchChapterListInternal(manga) else chapters
-        }
-
-        SMangaUpdate(detailsDeferred.await(), chaptersDeferred.await())
-    }
-
-    override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> = coroutineScope {
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> = coroutineScope {
         val url = "$baseUrl/manga/${manga.url}.data?_routes=pages/MangaDetailPage".toHttpUrl()
-        val dataDeferred = async { client.get(url).use { it.decodeRscAs<Data<RelatedData>>().data } }
+        val dataDeferred = async { client.get(url, Fetch.XHR).use { it.decodeRscAs<Data<RelatedData>>().data } }
         val followingReadsDeferred = async { fetchFollowingReads() }
         val forYouDeferred = async { fetchForYouItems() }
 
@@ -533,17 +529,18 @@ abstract class MangaDot :
                 val volumesUrl = "$baseUrl/api/manga/${manga.url}/volumes".toHttpUrl().newBuilder().apply {
                     queryLang?.let { addQueryParameter("lang", it) }
                 }.build()
-                client.get(volumesUrl).use { response ->
+                client.get(volumesUrl, Fetch.XHR).use { response ->
                     response.parseAs<List<Volume>>()
                         .filter { it.language == null || it.language.equals(lang, true) || it.language.equals(queryLang, true) }
                         .map { volume ->
                             SChapter.create().apply {
                                 url = ChapterUrl(volume.id.toString(), volume.source, true).toJsonString()
                                 name = "Volume ${(volume.volume ?: 0f).toString().removeSuffix(".0")}"
-                                chapter_number = 0f
-                                scanlator = volume.groups.map { it.name }.takeIf { it.isNotEmpty() }?.joinToString(" • ")
-                                    ?: (volume.group ?: volume.scanlator)?.takeIf { it.isNotBlank() }
-                                date_upload = Instant.tryParse(volume.date?.replace(" ", "T"))
+                                chapterNumber = 0f
+                                scanlators = volume.groups.map { it.name }.ifEmpty {
+                                    listOfNotNull((volume.group ?: volume.scanlator)?.takeIf { it.isNotBlank() })
+                                }
+                                dateUpload = Instant.tryParse(volume.date?.replace(" ", "T"))
                             }
                         }
                 }
@@ -575,7 +572,7 @@ abstract class MangaDot :
             }
 
             val dedupedChapters = mutableListOf<SChapter>()
-            val grouped = allChapters.groupBy { it.chapter_number }
+            val grouped = allChapters.groupBy { it.chapterNumber }
 
             for ((chapterNum, chapterGroup) in grouped) {
                 if (chapterNum <= 0f || chapterGroup.size == 1) {
@@ -587,7 +584,7 @@ abstract class MangaDot :
 
                 for (pattern in fullPriorityPatterns) {
                     val match = chapterGroup.find { ch ->
-                        ch.scanlator?.lowercase()?.let { s -> pattern.containsMatchIn(s) } == true
+                        ch.scanlators.any { s -> pattern.containsMatchIn(s.lowercase()) }
                     }
                     if (match != null) {
                         selectedChapter = match
@@ -606,9 +603,9 @@ abstract class MangaDot :
             allChapters
         }
 
-        val hasScanlator = finalChapters.any { it.scanlator != null }
+        val hasScanlator = finalChapters.any { it.scanlators.isNotEmpty() }
         if (hasScanlator) {
-            finalChapters.forEach { it.scanlator = it.scanlator ?: "\u200B" }
+            finalChapters.forEach { it.scanlators = it.scanlators.ifEmpty { listOf("\u200B") } }
         }
 
         finalChapters
@@ -618,7 +615,7 @@ abstract class MangaDot :
         val chaptersUrl = "$baseUrl/api/manga/${manga.url}/chapters/list".toHttpUrl().newBuilder().apply {
             queryLang?.let { addQueryParameter("lang", it) }
         }.build()
-        return client.get(chaptersUrl).use { response ->
+        return client.get(chaptersUrl, Fetch.XHR).use { response ->
             response.parseAs<List<Chapter>>()
                 .filter { it.language == null || it.language.equals(lang, true) || it.language.equals(queryLang, true) }
                 .map { chapter ->
@@ -630,10 +627,11 @@ abstract class MangaDot :
                             if (!name.contains(number)) append("Chapter ", number, ": ")
                             append(name.trim())
                         }
-                        chapter_number = chapter.number ?: 0f
-                        scanlator = chapter.groups.map { it.name }.takeIf { it.isNotEmpty() }?.joinToString(" • ")
-                            ?: (chapter.group ?: chapter.scanlator)?.takeIf { it.isNotBlank() }
-                        date_upload = Instant.tryParse(chapter.date?.replace(" ", "T"))
+                        chapterNumber = chapter.number ?: 0f
+                        scanlators = chapter.groups.map { it.name }.ifEmpty {
+                            listOfNotNull((chapter.group ?: chapter.scanlator)?.takeIf { it.isNotBlank() })
+                        }
+                        dateUpload = Instant.tryParse(chapter.date?.replace(" ", "T"))
                     }
                 }
                 .asReversed()
@@ -660,7 +658,7 @@ abstract class MangaDot :
         val segment = if (chapterUrl.source == "user") "uploads" else "chapters"
         val apiUrl = "$baseUrl/api/$segment/${chapterUrl.id}/images".toHttpUrl()
 
-        val data = client.get(apiUrl).use { it.parseAs<Images>() }
+        val data = client.get(apiUrl, Fetch.XHR).use { it.parseAs<Images>() }
 
         countViews(data.manga.id)
 
@@ -682,7 +680,12 @@ abstract class MangaDot :
 
     private fun countViews(mangaId: Int) {
         val url = "$baseUrl/api/manga/$mangaId/view"
-        val request = POST(url, headers, FormBody.Builder().build())
+        val request = Request.Builder()
+            .url(url)
+            .headers(headers)
+            .post(FormBody.Builder().build())
+            .fetch(Fetch.XHR)
+            .build()
         client.newCall(request).enqueue(object : Callback {
             override fun onResponse(call: Call, response: Response) {
                 response.use {
@@ -698,9 +701,13 @@ abstract class MangaDot :
         })
     }
 
-    override fun imageRequest(page: Page): Request {
+    override fun getImageRequest(page: Page): Request {
         val referer = page.url.substringBeforeLast("#")
-        return GET(page.imageUrl!!, headers.newBuilder().set("Referer", referer).build())
+        return Request.Builder()
+            .url(page.imageUrl!!)
+            .headers(headers.newBuilder().set("Referer", referer).build())
+            .cacheControl(DEFAULT_CACHE_CONTROL)
+            .build()
     }
 
     // ============================ Preferences ============================
@@ -785,7 +792,7 @@ abstract class MangaDot :
 
     private fun isLoggedIn(): Boolean {
         val cookies = android.webkit.CookieManager.getInstance().getCookie(baseUrl) ?: return false
-        return cookies.contains("ory_kratos_session=")
+        return cookies.contains("__Secure-mangadot_session")
     }
 
     // ============================= Settings ==============================

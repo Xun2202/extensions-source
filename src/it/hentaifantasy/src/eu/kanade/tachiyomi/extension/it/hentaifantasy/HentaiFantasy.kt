@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.it.hentaifantasy
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.tryParseDate
@@ -22,21 +23,20 @@ import java.util.Locale
 
 @Source
 abstract class HentaiFantasy : KeiSource() {
-
     companion object {
         private val pagesUrlPattern = Regex(""""url":"(.*?)"""")
         private val dateFormat = DateTimeFormatter.ofPattern("yyyy.M.d", Locale.ROOT)
     }
 
     // ── Popular ──────────────────────────────────────────────────────────────
-    override suspend fun getPopularManga(page: Int): MangasPage = client.get("$baseUrl/most_downloaded/$page/").asJsoup().parseMangaList()
+    override suspend fun getPopularMangaList(page: Int): MangasPage = client.get("$baseUrl/most_downloaded/$page/", Fetch.DOCUMENT).asJsoup().parseMangaList()
 
     private fun Document.parseMangaList(): MangasPage {
         val mangas = select("article.element").map { element ->
             SManga.create().apply {
                 setUrlWithoutDomain(element.selectFirst("a.thumb")!!.absUrl("href"))
                 title = element.selectFirst("div.title > a")!!.attr("title")
-                thumbnail_url = element.selectFirst("img.cover")?.absUrl("src")
+                thumbnailUrl = element.selectFirst("img.cover")?.absUrl("src")
             }
         }
         val hasNextPage = selectFirst("div.next > a.gbutton:contains(»)") != null
@@ -44,7 +44,7 @@ abstract class HentaiFantasy : KeiSource() {
     }
 
     // ── Latest ───────────────────────────────────────────────────────────────
-    override suspend fun getLatestUpdates(page: Int): MangasPage = client.get("$baseUrl/latest/$page/").asJsoup().parseMangaList()
+    override suspend fun getLatestMangaList(page: Int): MangasPage = client.get("$baseUrl/latest/$page/", Fetch.DOCUMENT).asJsoup().parseMangaList()
 
     // ── Search ───────────────────────────────────────────────────────────────
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -75,7 +75,7 @@ abstract class HentaiFantasy : KeiSource() {
             paths.size == 1 -> "tag/${paths[0]}/$page"
             else -> "search_tags"
         }
-        val document = client.post("$baseUrl/$searchPath", form.build()).asJsoup()
+        val document = client.post("$baseUrl/$searchPath", Fetch.DOCUMENT, form.build()).asJsoup()
 
         val articleElements = document.select("article.element")
         if (articleElements.isNotEmpty()) {
@@ -89,7 +89,7 @@ abstract class HentaiFantasy : KeiSource() {
                     val titleAnchor = element.selectFirst("div.title > a")!!
                     setUrlWithoutDomain(titleAnchor.absUrl("href"))
                     title = titleAnchor.attr("title")
-                    thumbnail_url = element.selectFirst("img.preview")?.absUrl("src")
+                    thumbnailUrl = element.selectFirst("img.preview")?.absUrl("src")
                 }
             },
             hasNextPage,
@@ -97,13 +97,13 @@ abstract class HentaiFantasy : KeiSource() {
     }
 
     // ── Manga Details ─────────────────────────────────────────────────────────
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(parseMangaDetails(document, manga), parseChapterList(document))
     }
 
@@ -121,9 +121,9 @@ abstract class HentaiFantasy : KeiSource() {
         }
 
         manga.description = document.selectFirst("div.desc-text")?.text()
-        manga.genre = genres.joinToString(", ")
-        manga.status = SManga.UNKNOWN
-        manga.thumbnail_url = document.selectFirst("section.comic-hero img")?.absUrl("src")
+        manga.genres = genres
+        manga.status = SManga.Status.UNKNOWN
+        manga.thumbnailUrl = document.selectFirst("section.comic-hero img")?.absUrl("src")
         return manga
     }
 
@@ -133,7 +133,7 @@ abstract class HentaiFantasy : KeiSource() {
             val anchor = element.selectFirst("div.chapter-card__title > a")!!
             setUrlWithoutDomain(anchor.absUrl("href"))
             name = anchor.text()
-            date_upload = element.selectFirst("div.chapter-card__meta")?.ownText()
+            dateUpload = element.selectFirst("div.chapter-card__meta")?.ownText()
                 ?.substringAfterLast(", ")
                 ?.trim()
                 ?.let { parseChapterDate(it) } ?: 0L
@@ -147,7 +147,7 @@ abstract class HentaiFantasy : KeiSource() {
     }
 
     // ── Page List ─────────────────────────────────────────────────────────────
-    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter)).use {
+    override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).use {
         val body = it.body.string()
         pagesUrlPattern.findAll(body).mapIndexed { index, match ->
             Page(index, imageUrl = match.groupValues[1].replace("\\/", "/"))

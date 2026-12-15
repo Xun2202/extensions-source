@@ -6,9 +6,8 @@ plugins {
 
 keiyoushi {
     name = "Yomu Comics"
-    versionCode = 60
+    versionCode = 61
     contentWarning = ContentWarning.MIXED
-    libVersion = "1.6"
 
     source {
         lang = "pt-BR"

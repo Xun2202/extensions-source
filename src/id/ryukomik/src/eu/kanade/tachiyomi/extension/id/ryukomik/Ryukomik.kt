@@ -2,15 +2,16 @@ package eu.kanade.tachiyomi.extension.id.ryukomik
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParseDate
@@ -29,23 +30,23 @@ import java.util.Locale
 @Source
 abstract class Ryukomik : KeiSource() {
 
-    private val apiUrl = "https://api.ryukomik.web.id"
+    private val apiUrl get() = "https://api.${baseUrl.toHttpUrl().host}"
 
     override fun OkHttpClient.Builder.configureClient() = rateLimit(2)
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$apiUrl/komiku/list".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
             .build()
 
-        val response = client.get(url).parseAs<ListResponseDto>()
+        val response = client.get(url, Fetch.XHR).parseAs<ListResponseDto>()
         val mangas = response.data.mapNotNull { it.toSManga("komiku") }
         val hasNextPage = response.meta?.let { it.currentPage < it.totalPages } ?: false
         return MangasPage(mangas, hasNextPage)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val document = client.get(baseUrl).asJsoup()
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        val document = client.get(baseUrl, Fetch.DOCUMENT).asJsoup()
         val mangas = parseCoverCards(document)
         return MangasPage(mangas, false)
     }
@@ -63,7 +64,7 @@ abstract class Ryukomik : KeiSource() {
 
             SManga.create().apply {
                 this.title = title
-                thumbnail_url = img?.attr("abs:src")
+                thumbnailUrl = img?.attr("abs:src")
                 setUrlWithoutDomain(href)
             }
         }
@@ -99,7 +100,7 @@ abstract class Ryukomik : KeiSource() {
             if (page > 1) {
                 return MangasPage(emptyList(), false)
             }
-            val document = client.get("$baseUrl/genre/$genreValue".toHttpUrl()).asJsoup()
+            val document = client.get("$baseUrl/genre/$genreValue".toHttpUrl(), Fetch.DOCUMENT).asJsoup()
             val mangas = parseCoverCards(document)
             return MangasPage(mangas, false)
         }
@@ -112,7 +113,7 @@ abstract class Ryukomik : KeiSource() {
         if (letterValue.isNotBlank()) urlBuilder.addQueryParameter("huruf", letterValue)
         if (statusValue.isNotBlank()) urlBuilder.addQueryParameter("status", statusValue)
 
-        val response = client.get(urlBuilder.build()).parseAs<ListResponseDto>()
+        val response = client.get(urlBuilder.build(), Fetch.XHR).parseAs<ListResponseDto>()
         val mangas = response.data.mapNotNull { it.toSManga("komiku") }
         val hasNextPage = response.meta?.let { it.currentPage < it.totalPages } ?: false
         return MangasPage(mangas, hasNextPage)
@@ -129,39 +130,39 @@ abstract class Ryukomik : KeiSource() {
                 .build()
         }
 
-        val response = client.get(url).parseAs<ListResponseDto>()
+        val response = client.get(url, Fetch.XHR).parseAs<ListResponseDto>()
         return response.data.mapNotNull { it.toSManga(source) }
     }
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? = runCatching {
         if (url.host != baseUrl.toHttpUrl().host) return null
         if (url.pathSegments.size < 3 || url.pathSegments[0] != "komik") return null
-        mangaDetailsParse(client.get(url).asJsoup())
+        mangaDetailsParse(client.get(url, Fetch.DOCUMENT).asJsoup())
     }.getOrNull()
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val doc = client.get(getMangaUrl(manga)).asJsoup()
+        val doc = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(mangaDetailsParse(doc), chapterListParse(doc))
     }
 
     private fun mangaDetailsParse(document: Document): SManga = SManga.create().apply {
         setUrlWithoutDomain(document.location())
         title = document.selectFirst("h1")!!.text().trim()
-        thumbnail_url = document.selectFirst("div.rk-shell img[alt=Poster], div.rk-shell div.flex-shrink-0 img")?.attr("abs:src")
+        thumbnailUrl = document.selectFirst("div.rk-shell img[alt=Poster], div.rk-shell div.flex-shrink-0 img")?.attr("abs:src")
         author = document.selectFirst("div.rk-shell span.text-white\\/60.truncate")?.text()?.trim()?.takeUnless { it == "-" }
 
-        genre = buildList {
+        genres = buildList {
             document.selectFirst("span.rk-chip")?.text()?.trim()?.takeIf { it.isNotBlank() }?.let(::add)
             document.select("a[href*='/genre/']").forEach {
                 val g = it.text().trim()
                 if (g.isNotBlank() && !contains(g)) add(g)
             }
-        }.joinToString()
+        }
 
         description = document.selectFirst("p.text-sm.leading-relaxed.text-white\\/70")?.text()?.trim()
 
@@ -178,14 +179,14 @@ abstract class Ryukomik : KeiSource() {
                 ?: el.text().trim()
             val dateStr = el.selectFirst("span.text-\\[11px\\] > span:first-child")?.text()
             if (!dateStr.isNullOrBlank()) {
-                date_upload = parseDate(dateStr)
+                dateUpload = parseDate(dateStr)
             }
         }
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val chapterUrl = getChapterUrl(chapter)
-        val html = client.get(chapterUrl).body.string()
+        val html = client.get(chapterUrl, Fetch.DOCUMENT).body.string()
 
         val imagesMatch = IMAGES_REGEX.find(html)?.groupValues?.get(1) ?: return emptyList()
 
@@ -243,12 +244,12 @@ abstract class Ryukomik : KeiSource() {
         }
     }
 
-    private fun parseStatus(statusStr: String?): Int = when (statusStr?.trim()?.lowercase(Locale.ROOT)) {
-        "ongoing", "berjalan" -> SManga.ONGOING
-        "completed", "tamat", "complete" -> SManga.COMPLETED
-        "hiatus" -> SManga.ON_HIATUS
-        "dropped" -> SManga.CANCELLED
-        else -> SManga.UNKNOWN
+    private fun parseStatus(statusStr: String?): SManga.Status = when (statusStr?.trim()?.lowercase(Locale.ROOT)) {
+        "ongoing", "berjalan" -> SManga.Status.ONGOING
+        "completed", "tamat", "complete" -> SManga.Status.COMPLETED
+        "hiatus" -> SManga.Status.ON_HIATUS
+        "dropped" -> SManga.Status.CANCELLED
+        else -> SManga.Status.UNKNOWN
     }
 
     override fun getFilterList(data: JsonElement?) = FilterList(

@@ -1,11 +1,12 @@
 package eu.kanade.tachiyomi.extension.ja.welovemangaone
 
 import eu.kanade.tachiyomi.multisrc.fmreader.FMReader
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
 import keiyoushi.utils.asJsoup
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.nodes.Document
@@ -26,7 +27,7 @@ abstract class Love4u : FMReader() {
             .addQueryParameter("mid", mangaId)
             .build()
 
-        return chapterListParse(client.get(xhrUrl).asJsoup())
+        return chapterListParse(client.get(xhrUrl, Fetch.DOCUMENT).asJsoup())
     }
 
     override fun chapterFromElement(element: Element, mangaTitle: String): SChapter = SChapter.create().apply {
@@ -35,7 +36,7 @@ abstract class Love4u : FMReader() {
             name = it.attr("title")
         }
 
-        date_upload = element.select(chapterTimeSelector)
+        dateUpload = element.select(chapterTimeSelector)
             .let { if (it.hasText()) parseChapterDate(it.text()) else 0 }
     }
 
@@ -60,7 +61,7 @@ abstract class Love4u : FMReader() {
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val document = client.get(getChapterUrl(chapter)).asJsoup()
+        val document = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
 
         val chapterId = document.selectFirst("#chapter")
             ?.`val`()
@@ -70,7 +71,7 @@ abstract class Love4u : FMReader() {
             .addQueryParameter("cid", chapterId)
             .build()
 
-        return pageListParse(client.get(xhrUrl).asJsoup())
+        return pageListParse(client.get(xhrUrl, Fetch.DOCUMENT).asJsoup())
     }
 
     companion object {

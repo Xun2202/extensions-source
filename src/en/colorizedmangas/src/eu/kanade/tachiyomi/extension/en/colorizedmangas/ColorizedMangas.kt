@@ -1,14 +1,15 @@
 package eu.kanade.tachiyomi.extension.en.colorizedmangas
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.textOrNull
 import okhttp3.HttpUrl
@@ -20,16 +21,16 @@ abstract class ColorizedMangas : KeiSource() {
 
     override val supportsLatest = false
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
-        val document = client.get(baseUrl).asJsoup()
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val document = client.get(baseUrl, Fetch.DOCUMENT).asJsoup()
         val mangas = parseMangaList(document)
         return MangasPage(mangas, false)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getPopularManga(page)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getPopularMangaList(page)
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
-        val document = client.get(baseUrl).asJsoup()
+        val document = client.get(baseUrl, Fetch.DOCUMENT).asJsoup()
         val allMangas = parseMangaList(document)
 
         val filtered = if (query.isNotBlank()) {
@@ -47,20 +48,20 @@ abstract class ColorizedMangas : KeiSource() {
 
         val slug = url.pathSegments.firstOrNull { it.isNotEmpty() } ?: return null
 
-        val document = client.get("$baseUrl/$slug").asJsoup()
+        val document = client.get("$baseUrl/$slug", Fetch.DOCUMENT).asJsoup()
 
         return SManga.create().apply {
             this.url = "/$slug"
         }.let { parseMangaDetails(document, it) }
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         val updatedManga = parseMangaDetails(document, manga)
         val chapterList = parseChapterList(document)
@@ -73,21 +74,20 @@ abstract class ColorizedMangas : KeiSource() {
 
         title = aside.selectFirst("h1")!!.text().removePrefix("Colorized").trim()
 
-        thumbnail_url = aside.selectFirst("img")?.absUrl("src")
+        thumbnailUrl = aside.selectFirst("img")?.absUrl("src")
 
         author = aside.selectFirst("dl > div dt:contains(Author) + dd")?.textOrNull()
 
         val genresBlock = aside.select("p.text-\\[11px\\]").firstOrNull()
         if (genresBlock != null) {
-            genre = genresBlock.text()
+            genres = genresBlock.text()
                 .split("·")
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
-                .joinToString()
         }
 
         description = aside.selectFirst("p.border-t")?.textOrNull()
-        status = SManga.UNKNOWN
+        status = SManga.Status.UNKNOWN
     }
 
     private fun parseChapterList(document: Document): List<SChapter> {
@@ -117,19 +117,19 @@ abstract class ColorizedMangas : KeiSource() {
                 setUrlWithoutDomain(element.absUrl("href"))
                 name = chapterName
                 val chNumMatch = CHAPTER_NUMBER_REGEX.find(chNumText ?: chTitleText ?: "")
-                chapter_number = chNumMatch?.value?.toFloatOrNull() ?: -1f
+                chapterNumber = chNumMatch?.value?.toFloatOrNull() ?: -1f
             }
         }
 
         return chapters.sortedWith(
-            compareByDescending<SChapter> { it.chapter_number }
+            compareByDescending<SChapter> { it.chapterNumber }
                 .thenByDescending { it.name },
         )
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val chapterUrl = "$baseUrl${chapter.url}"
-        val document = client.get(chapterUrl).asJsoup()
+        val document = client.get(chapterUrl, Fetch.DOCUMENT).asJsoup()
 
         return document.select("main img[src*=pages]").mapIndexed { index, img ->
             Page(index, imageUrl = img.absUrl("src"))
@@ -151,7 +151,7 @@ abstract class ColorizedMangas : KeiSource() {
             SManga.create().apply {
                 url = "/$slug"
                 title = titleText
-                thumbnail_url = element.selectFirst("img")?.absUrl("src")
+                thumbnailUrl = element.selectFirst("img")?.absUrl("src")
             }
         }
     }

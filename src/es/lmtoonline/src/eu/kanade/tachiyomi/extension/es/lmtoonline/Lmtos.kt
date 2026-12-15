@@ -1,15 +1,16 @@
 package eu.kanade.tachiyomi.extension.es.lmtoonline
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.extractNextJs
 import keiyoushi.utils.firstInstanceOrNull
@@ -23,9 +24,9 @@ abstract class Lmtos : KeiSource() {
 
     override fun OkHttpClient.Builder.configureClient() = rateLimit(3, 1.seconds) { it.host == baseUrl.toHttpUrl().host }
 
-    override suspend fun getPopularManga(page: Int) = fetchSeries(page, "", FilterList(), "rating")
+    override suspend fun getPopularMangaList(page: Int) = fetchSeries(page, "", FilterList(), "rating")
 
-    override suspend fun getLatestUpdates(page: Int) = fetchSeries(page, "", FilterList(), "recent")
+    override suspend fun getLatestMangaList(page: Int) = fetchSeries(page, "", FilterList(), "recent")
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList) = fetchSeries(page, query, filters, "title")
 
@@ -43,7 +44,7 @@ abstract class Lmtos : KeiSource() {
             filters.firstInstanceOrNull<NsfwFilter>()?.selected?.takeIf { it != "all" }?.let { addQueryParameter("adult", it) }
         }.build()
 
-        val result = client.get(url).asJsoup().extractNextJs<MangaList>() ?: return MangasPage(emptyList(), false)
+        val result = client.get(url, Fetch.DOCUMENT).asJsoup().extractNextJs<MangaList>() ?: return MangasPage(emptyList(), false)
         return MangasPage(result.mangas.map { it.toSManga() }, page * result.pageSize < result.total)
     }
 
@@ -51,13 +52,13 @@ abstract class Lmtos : KeiSource() {
 
     override fun getMangaUrl(manga: SManga) = "$baseUrl/manga/${manga.url}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga)).asJsoup()
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
 
         val details = document.extractNextJs<MangaDetails>()!!.manga.toSManga()
 
@@ -72,7 +73,7 @@ abstract class Lmtos : KeiSource() {
     override fun getChapterUrl(chapter: SChapter) = "$baseUrl/manga/${chapter.url}"
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val result = client.get(getChapterUrl(chapter)).asJsoup().extractNextJs<ChapterPages>() ?: return emptyList()
+        val result = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup().extractNextJs<ChapterPages>() ?: return emptyList()
         return result.chapter.pages.orEmpty().mapIndexed { index, url ->
             Page(index, imageUrl = url)
         }

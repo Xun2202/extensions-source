@@ -4,15 +4,16 @@ import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
 import keiyoushi.network.addCookie
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.array
 import keiyoushi.utils.get
 import keiyoushi.utils.getPreferencesLazy
@@ -47,26 +48,26 @@ abstract class FodFuji :
         }
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$apiUrl/genreRanking".toHttpUrl().newBuilder()
             .addQueryParameter("category", "0")
             .addQueryParameter("sort_type", "2")
             .addQueryParameter("page", page.toString())
             .build()
 
-        val result = client.get(url).parseAs<RankingResponse>()
+        val result = client.get(url, Fetch.XHR).parseAs<RankingResponse>()
         val mangas = result.rankingBooks.map { it.toSManga() }
         return MangasPage(mangas, false)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = "$apiUrl/newArrival".toHttpUrl().newBuilder()
             .addQueryParameter("category", "0")
             .addQueryParameter("sort_type", "0")
             .addQueryParameter("page", page.toString())
             .build()
 
-        val result = client.get(url).parseAs<LatestResponse>()
+        val result = client.get(url, Fetch.XHR).parseAs<LatestResponse>()
         val mangas = result.newArrivalBooks.map { it.toSManga() }
         return MangasPage(mangas, result.hasNextPage())
     }
@@ -77,14 +78,14 @@ abstract class FodFuji :
             .addQueryParameter("page", page.toString())
             .build()
 
-        val result = client.get(url).parseAs<SearchResponse>()
+        val result = client.get(url, Fetch.XHR).parseAs<SearchResponse>()
         val mangas = result.searchBooks.map { it.toSManga() }
         return MangasPage(mangas, result.searchInfo.hasNextPage())
     }
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/books/${manga.url.substringBefore("/")}/${manga.memo["episodeId"]!!.string}"
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -97,7 +98,7 @@ abstract class FodFuji :
             .addQueryParameter("episode_id", episodeId)
             .build()
 
-        val result = client.get(url).parseAs<DetailsResponse>()
+        val result = client.get(url, Fetch.XHR).parseAs<DetailsResponse>()
         val hideLocked = preferences.getBoolean(HIDE_LOCKED_PREF_KEY, false)
         val chapterList = result.bookSeries
             .filter { !hideLocked || !it.isLocked }
@@ -118,7 +119,7 @@ abstract class FodFuji :
             .addQueryParameter("episode_id", chapter.url)
             .build()
 
-        val result = client.get(url).parseAs<ViewerResponse>()
+        val result = client.get(url, Fetch.XHR).parseAs<ViewerResponse>()
         if (result.bookData == null) {
             throw Exception("Log in via WebView and purchase this product to read.")
         }
@@ -135,7 +136,7 @@ abstract class FodFuji :
             .encodedQuery(result.additionalQueryString)
             .build()
 
-        val profiles = client.get(bookJsonUrl).parseAs<ReflowBook>().reflowData.profiles
+        val profiles = client.get(bookJsonUrl, Fetch.XHR).parseAs<ReflowBook>().reflowData.profiles
         val profile = profiles.find { it.id == "mincho_medium" } ?: profiles.first()
         val key = keys[profile.id]!!.string
 

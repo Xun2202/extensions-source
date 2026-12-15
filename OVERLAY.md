@@ -35,6 +35,20 @@ Everything overlay-specific is confined to:
   env vars; the `github.repository == 'keiyoushi/...'` gates are removed.
 - The six carried-over source directories.
 
+## Overlay build compatibility
+
+Upstream removed the `libVersion` DSL and the KSP support for sources derived directly
+from `HttpSource`. The six carried modules still use that DSL. For these modules,
+`.github/scripts/build-overlay.sh` extracts the Gradle build, compiler, core and shared
+libraries from `afa6a0852c` (the last passing overlay build) into a temporary directory.
+Only the selected module directories from the current commit are compiled and signed.
+The publisher compares both file digests for legacy builds and uses the upstream
+content hash for current builds. Both formats publish the APK and JAR together.
+
+Modules migrated to the current `KeiSource` API without the old DSL build directly
+on the current toolchain. Remove the compatibility path when the last legacy module
+has migrated. Verify source IDs and signing identity on each migration.
+
 ## Routine maintenance
 
 Upstream is merged automatically every 3 days by [`.github/workflows/sync_upstream.yml`](.github/workflows/sync_upstream.yml)

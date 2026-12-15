@@ -118,17 +118,26 @@ for info_file in ARTIFACTS_DIR.glob("**/keiyoushi-source-info.json"):
             f"{package_name}: no release jar found under {info_file.parent}"
         )
 
-    # The apk and jar always ship together, when the content hash (version and signature
-    # independent, see ComputeContentHashTask) or the versionCode changed.
-    content_hash = info["contentHash"]
+    # Old overlay builds predate ComputeContentHashTask. Keep their existing two-file
+    # digest record so an identical rebuild can still reuse both published URLs.
+    if "contentHash" in info:
+        asset_identity = info["contentHash"]
+    else:
+        asset_identity = {
+            file.suffix[1:]: {
+                "name": file.name,
+                "sha256": hashlib.sha256(file.read_bytes()).hexdigest(),
+            }
+            for file in (apk, jar)
+        }
     remote_ext = remote_extensions.get(package_name)
     changed = (
         remote_ext is None
         or remote_ext.versionCode != info["versionCode"]
-        or release_assets.get(package_name) != content_hash
+        or release_assets.get(package_name) != asset_identity
     )
 
-    updated_release_assets[package_name] = content_hash
+    updated_release_assets[package_name] = asset_identity
 
     ext = index_pb2.Extension(
         name=info["name"],
